@@ -1,0 +1,436 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared primitive helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isParentCampaignOwner(campaignId) {
+      return exists(/databases/$(database)/documents/campaigns/$(campaignId)) &&
+        get(/databases/$(database)/documents/campaigns/$(campaignId)).data.ownerId == request.auth.uid;
+    }
+
+    function isParentChatSessionOwner(sessionId) {
+      return exists(/databases/$(database)/documents/chatSessions/$(sessionId)) &&
+        get(/databases/$(database)/documents/chatSessions/$(sessionId)).data.ownerId == request.auth.uid;
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Campaign
+    function isValidCampaign(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'targetAudience', 'offerSummary',
+          'senderName', 'searchProvider', 'autoDraft',
+          'autopilotEnabled', 'keywordIntervalMinutes', 'emailIntervalMinutes',
+          'emailsPerBatch', 'keywordQueue', 'usedKeywords',
+          'lastKeywordAtIso', 'lastEmailRunAtIso',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'targetAudience', 'offerSummary',
+          'senderName', 'searchProvider', 'autoDraft',
+          'autopilotEnabled', 'keywordIntervalMinutes', 'emailIntervalMinutes',
+          'emailsPerBatch', 'keywordQueue', 'usedKeywords',
+          'lastKeywordAtIso', 'lastEmailRunAtIso',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.targetAudience is string && data.targetAudience.size() >= 1 && data.targetAudience.size() <= 300 &&
+        data.offerSummary is string && data.offerSummary.size() >= 1 && data.offerSummary.size() <= 800 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+        data.searchProvider in ['all', 'web_only', 'tavily', 'exa', 'firecrawl', 'gemini_search', 'both', 'youtube', 'instagram'] &&
+        data.autoDraft is bool &&
+        data.autopilotEnabled is bool &&
+        data.keywordIntervalMinutes is int && data.keywordIntervalMinutes >= 5 && data.keywordIntervalMinutes <= 1440 &&
+        data.emailIntervalMinutes is int && data.emailIntervalMinutes >= 5 && data.emailIntervalMinutes <= 1440 &&
+        data.emailsPerBatch is int && data.emailsPerBatch >= 1 && data.emailsPerBatch <= 10 &&
+        data.keywordQueue is list && data.keywordQueue.size() <= 30 &&
+        (data.keywordQueue.size() == 0 || (data.keywordQueue[0] is string && data.keywordQueue[0].size() <= 160)) &&
+        data.usedKeywords is list && data.usedKeywords.size() <= 40 &&
+        (data.usedKeywords.size() == 0 || (data.usedKeywords[0] is string && data.usedKeywords[0].size() <= 160)) &&
+        data.lastKeywordAtIso is string && data.lastKeywordAtIso.size() <= 40 &&
+        data.lastEmailRunAtIso is string && data.lastEmailRunAtIso.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Prospect
+    function isValidProspect(data, campaignId) {
+      return data.keys().hasAll([
+          'ownerId', 'campaignId', 'companyName', 'contactName', 'contactRole',
+          'email', 'website', 'location', 'fitReason', 'sourceUrl',
+          'sourceEngine', 'status', 'emailSubject', 'emailBody',
+          'gmailMessageId', 'gmailThreadId', 'sentAtIso', 'replySnippet',
+          'instagramHandle', 'instagramMessage', 'instagramStatus', 'instagramSentAtIso',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'campaignId', 'companyName', 'contactName', 'contactRole',
+          'email', 'website', 'location', 'fitReason', 'sourceUrl',
+          'sourceEngine', 'status', 'emailSubject', 'emailBody',
+          'gmailMessageId', 'gmailThreadId', 'sentAtIso', 'replySnippet',
+          'instagramHandle', 'instagramMessage', 'instagramStatus', 'instagramSentAtIso',
+          'facebookHandle', 'facebookMessage', 'facebookStatus', 'facebookSentAtIso', 'facebookPsid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.campaignId) &&
+        data.campaignId == campaignId &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160 &&
+        data.contactName is string && data.contactName.size() <= 120 &&
+        data.contactRole is string && data.contactRole.size() <= 120 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.website is string && data.website.size() <= 300 &&
+        data.location is string && data.location.size() <= 120 &&
+        data.fitReason is string && data.fitReason.size() <= 600 &&
+        data.sourceUrl is string && data.sourceUrl.size() <= 400 &&
+        data.sourceEngine in ['tavily', 'exa', 'firecrawl', 'gemini_search', 'gemini_tavily', 'youtube', 'instagram', 'facebook', 'sample'] &&
+        data.status in ['discovered', 'drafted', 'queued', 'sent', 'replied', 'bounced', 'archived'] &&
+        data.emailSubject is string && data.emailSubject.size() <= 200 &&
+        data.emailBody is string && data.emailBody.size() <= 4000 &&
+        data.gmailMessageId is string && data.gmailMessageId.size() <= 128 &&
+        data.gmailThreadId is string && data.gmailThreadId.size() <= 128 &&
+        data.sentAtIso is string && data.sentAtIso.size() <= 40 &&
+        data.replySnippet is string && data.replySnippet.size() <= 500 &&
+        data.instagramHandle is string && data.instagramHandle.size() <= 60 &&
+        data.instagramMessage is string && data.instagramMessage.size() <= 1000 &&
+        data.instagramStatus in ['none', 'drafted', 'sent'] &&
+        data.instagramSentAtIso is string && data.instagramSentAtIso.size() <= 40 &&
+        (!('facebookHandle' in data) || (data.facebookHandle is string && data.facebookHandle.size() <= 100)) &&
+        (!('facebookMessage' in data) || (data.facebookMessage is string && data.facebookMessage.size() <= 1000)) &&
+        (!('facebookStatus' in data) || data.facebookStatus in ['none', 'drafted', 'sent']) &&
+        (!('facebookSentAtIso' in data) || (data.facebookSentAtIso is string && data.facebookSentAtIso.size() <= 40)) &&
+        (!('facebookPsid' in data) || (data.facebookPsid is string && data.facebookPsid.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: OutreachLog
+    function isValidOutreachLog(data, campaignId) {
+      return data.keys().hasAll([
+          'ownerId', 'campaignId', 'prospectId', 'companyName',
+          'recipientEmail', 'subject', 'gmailMessageId', 'gmailThreadId',
+          'eventType', 'note', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'campaignId', 'prospectId', 'companyName',
+          'recipientEmail', 'subject', 'gmailMessageId', 'gmailThreadId',
+          'eventType', 'note', 'createdAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.campaignId) &&
+        data.campaignId == campaignId &&
+        isValidId(data.prospectId) &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160 &&
+        data.recipientEmail is string && data.recipientEmail.size() >= 1 && data.recipientEmail.size() <= 200 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200 &&
+        data.gmailMessageId is string && data.gmailMessageId.size() <= 128 &&
+        data.gmailThreadId is string && data.gmailThreadId.size() <= 128 &&
+        data.eventType in ['sent', 'replied', 'failed', 'ig_sent', 'fb_sent'] &&
+        data.note is string && data.note.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: ChatSession
+    function isValidChatSession(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'roleId', 'model', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'roleId', 'model', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.roleId in ['strategist', 'copywriter', 'pricing_coach'] &&
+        data.model in ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ChatMessage
+    function isValidChatMessage(data, sessionId) {
+      return data.keys().hasAll(['ownerId', 'sessionId', 'role', 'text', 'model', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'sessionId', 'role', 'text', 'model', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.sessionId) &&
+        data.sessionId == sessionId &&
+        data.role in ['user', 'model'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 8000 &&
+        data.model is string && data.model.size() <= 64 &&
+        data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: KnowledgeItem
+    function isValidKnowledgeItem(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'category', 'content', 'mediaType',
+          'mediaName', 'mediaMimeType', 'embedding', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'title', 'category', 'content', 'mediaType',
+          'mediaName', 'mediaMimeType', 'embedding', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.category in ['case_study', 'offer', 'play', 'asset'] &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 4000 &&
+        data.mediaType in ['text', 'image', 'audio'] &&
+        data.mediaName is string && data.mediaName.size() <= 160 &&
+        data.mediaMimeType is string && data.mediaMimeType.size() <= 64 &&
+        data.embedding is list &&
+        data.embedding.size() <= 4096 &&
+        (data.embedding.size() == 0 || data.embedding[0] is number) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /campaigns/{campaignId} {
+      allow get: if isVerifiedUser() && isValidId(campaignId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'targetAudience', 'offerSummary', 'senderName',
+          'searchProvider', 'autoDraft',
+          'autopilotEnabled', 'keywordIntervalMinutes', 'emailIntervalMinutes',
+          'emailsPerBatch', 'keywordQueue', 'usedKeywords',
+          'lastKeywordAtIso', 'lastEmailRunAtIso',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(campaignId) &&
+        existing().ownerId == request.auth.uid;
+
+      match /prospects/{prospectId} {
+        allow get: if isVerifiedUser() &&
+          isValidId(campaignId) &&
+          isValidId(prospectId) &&
+          existing().ownerId == request.auth.uid &&
+          isParentCampaignOwner(campaignId);
+
+        allow list: if isVerifiedUser() &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(campaignId) &&
+          isValidId(prospectId) &&
+          isValidProspect(incoming(), campaignId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isParentCampaignOwner(campaignId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(campaignId) &&
+          isValidId(prospectId) &&
+          isValidProspect(incoming(), campaignId) &&
+          existing().ownerId == request.auth.uid &&
+          existing().status != 'archived' &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().campaignId == existing().campaignId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isParentCampaignOwner(campaignId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'companyName', 'contactName', 'contactRole', 'email',
+              'website', 'location', 'fitReason', 'emailSubject',
+              'emailBody', 'status', 'instagramHandle', 'instagramMessage',
+              'instagramStatus', 'instagramSentAtIso',
+              'facebookHandle', 'facebookMessage', 'facebookStatus',
+              'facebookSentAtIso', 'facebookPsid',
+              'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'gmailMessageId', 'gmailThreadId', 'sentAtIso', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'instagramStatus', 'instagramSentAtIso', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'facebookStatus', 'facebookSentAtIso', 'facebookPsid', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'replySnippet', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(campaignId) &&
+          isValidId(prospectId) &&
+          existing().ownerId == request.auth.uid &&
+          isParentCampaignOwner(campaignId);
+      }
+
+      match /outreachLogs/{logId} {
+        allow get: if isVerifiedUser() &&
+          isValidId(campaignId) &&
+          isValidId(logId) &&
+          existing().ownerId == request.auth.uid &&
+          isParentCampaignOwner(campaignId);
+
+        allow list: if isVerifiedUser() &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(campaignId) &&
+          isValidId(logId) &&
+          isValidOutreachLog(incoming(), campaignId) &&
+          incoming().createdAt == request.time &&
+          isParentCampaignOwner(campaignId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    match /chatSessions/{sessionId} {
+      allow get: if isVerifiedUser() && isValidId(sessionId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(sessionId) &&
+        isValidChatSession(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(sessionId) &&
+        isValidChatSession(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'roleId', 'model', 'updatedAt']);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(sessionId) &&
+        existing().ownerId == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get: if isVerifiedUser() &&
+          isValidId(sessionId) &&
+          isValidId(messageId) &&
+          existing().ownerId == request.auth.uid &&
+          isParentChatSessionOwner(sessionId);
+
+        allow list: if isVerifiedUser() &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(sessionId) &&
+          isValidId(messageId) &&
+          isValidChatMessage(incoming(), sessionId) &&
+          incoming().createdAt == request.time &&
+          isParentChatSessionOwner(sessionId);
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(sessionId) &&
+          isValidId(messageId) &&
+          existing().ownerId == request.auth.uid &&
+          isParentChatSessionOwner(sessionId);
+      }
+    }
+
+    match /knowledgeItems/{itemId} {
+      allow get: if isVerifiedUser() && isValidId(itemId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(itemId) &&
+        isValidKnowledgeItem(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(itemId) &&
+        isValidKnowledgeItem(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'content', 'mediaType', 'mediaName', 'mediaMimeType', 'embedding', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(itemId) &&
+        existing().ownerId == request.auth.uid;
+    }
+  }
+}
