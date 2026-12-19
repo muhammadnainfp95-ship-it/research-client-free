@@ -1,10 +1,10 @@
-import type { Campaign, DiscoveredLead, FacebookThreadSummary, Prospect } from '../types/agent.ts';
-import { clampString, isValidEmail, normalizeDomain } from './outreachLogic.ts';
+import type { Campaign, DiscoveredLead, Prospect } from '../types/agent.ts';
+import { clampString, isEmailReadyToSend, normalizeDomain } from './outreachLogic.ts';
 import {
-  extractFacebookHandleFromProspect,
-  isValidPsid,
-  normalizeFacebookHandle,
-} from './facebookHelpers.ts';
+  extractYouTubeHandle,
+  isYouTubeCommentSendable,
+  normalizeYouTubeChannelUrl,
+} from './youtubeHelpers.ts';
 
 export const AUTOPILOT_LIMITS = {
   maxQueueSize: 30,
@@ -13,7 +13,8 @@ export const AUTOPILOT_LIMITS = {
   minIntervalMinutes: 5,
   maxIntervalMinutes: 1440,
   minBatchSize: 1,
-  maxBatchSize: 10,
+  maxBatchSize: 100,
+  allAtOnceBatchSize: 100,
 } as const;
 
 export interface NormalizedAutopilotConfig {
@@ -88,19 +89,19 @@ export function normalizeAutopilotConfig(
     autopilotEnabled: Boolean(campaign?.autopilotEnabled),
     keywordIntervalMinutes: clampInt(
       campaign?.keywordIntervalMinutes,
-      60,
+      5,
       AUTOPILOT_LIMITS.minIntervalMinutes,
       AUTOPILOT_LIMITS.maxIntervalMinutes
     ),
     emailIntervalMinutes: clampInt(
       campaign?.emailIntervalMinutes,
-      30,
+      5,
       AUTOPILOT_LIMITS.minIntervalMinutes,
       AUTOPILOT_LIMITS.maxIntervalMinutes
     ),
     emailsPerBatch: clampInt(
       campaign?.emailsPerBatch,
-      2,
+      AUTOPILOT_LIMITS.allAtOnceBatchSize,
       AUTOPILOT_LIMITS.minBatchSize,
       AUTOPILOT_LIMITS.maxBatchSize
     ),
@@ -167,7 +168,7 @@ export function isScheduleDue(
   const safeIntervalMs =
     clampInt(
       intervalMinutes,
-      60,
+      5,
       AUTOPILOT_LIMITS.minIntervalMinutes,
       AUTOPILOT_LIMITS.maxIntervalMinutes
     ) * 60_000;
@@ -186,7 +187,7 @@ export function getNextRunRemainingMs(
   const safeIntervalMs =
     clampInt(
       intervalMinutes,
-      60,
+      5,
       AUTOPILOT_LIMITS.minIntervalMinutes,
       AUTOPILOT_LIMITS.maxIntervalMinutes
     ) * 60_000;
@@ -220,19 +221,12 @@ export function selectScheduledEmailProspects(
 ): Prospect[] {
   const limit = clampInt(
     maxBatch,
-    2,
+    AUTOPILOT_LIMITS.allAtOnceBatchSize,
     AUTOPILOT_LIMITS.minBatchSize,
     AUTOPILOT_LIMITS.maxBatchSize
   );
   return prospects
-    .filter(
-      (p) =>
-        p.campaignId === campaignId &&
-        (p.status === 'drafted' || p.status === 'queued') &&
-        isValidEmail(p.email) &&
-        Boolean(p.emailSubject.trim()) &&
-        Boolean(p.emailBody.trim())
-    )
+    .filter((p) => p.campaignId === campaignId && isEmailReadyToSend(p))
     .slice(0, limit);
 }
 
@@ -241,8 +235,6 @@ const SOCIAL_ONLY_HOSTS = [
   'youtu.be',
   'instagram.com',
   'instagr.am',
-  'facebook.com',
-  'fb.com',
   'tiktok.com',
   'twitter.com',
   'x.com',
@@ -257,11 +249,7 @@ export function isSocialPlatformWebsite(rawUrl: string): boolean {
 export function filterWebOnlyEmailLeads(leads: DiscoveredLead[]): DiscoveredLead[] {
   return leads
     .filter((lead) => {
-      if (
-        lead.sourceEngine === 'youtube' ||
-        lead.sourceEngine === 'instagram' ||
-        lead.sourceEngine === 'facebook'
-      ) {
+      if (lead.sourceEngine === 'youtube' || lead.sourceEngine === 'instagram') {
         return false;
       }
       const primaryUrl = lead.website.trim() || lead.sourceUrl.trim();
@@ -278,8 +266,6 @@ export function filterWebOnlyEmailLeads(leads: DiscoveredLead[]): DiscoveredLead
 }
 
 const NON_AUTOPILOT_SOCIAL_HOSTS = [
-  'youtube.com',
-  'youtu.be',
   'instagram.com',
   'instagr.am',
   'tiktok.com',
@@ -287,91 +273,155 @@ const NON_AUTOPILOT_SOCIAL_HOSTS = [
   'x.com',
 ];
 
-export function isNonFacebookSocialWebsite(rawUrl: string): boolean {
+export function isNonYouTubeSocialWebsite(rawUrl: string): boolean {
   const host = normalizeDomain(rawUrl);
   if (!host) return false;
   return NON_AUTOPILOT_SOCIAL_HOSTS.some((social) => host === social || host.endsWith(`.${social}`));
 }
 
-export function filterAutopilotWebAndFacebookLeads(leads: DiscoveredLead[]): DiscoveredLead[] {
+export function filterAutopilotWebAndYouTubeLeads(leads: DiscoveredLead[]): DiscoveredLead[] {
   return leads
     .filter((lead) => {
-      if (lead.sourceEngine === 'youtube' || lead.sourceEngine === 'instagram') {
+      if (lead.sourceEngine === 'instagram') {
         return false;
       }
+      if (lead.sourceEngine === 'youtube') {
+        return true;
+      }
       const primaryUrl = lead.website.trim() || lead.sourceUrl.trim();
-      if (primaryUrl && isNonFacebookSocialWebsite(primaryUrl)) {
+      if (primaryUrl && isNonYouTubeSocialWebsite(primaryUrl)) {
         return false;
       }
       return true;
     })
     .map((lead) => {
-      const fbHandle = normalizeFacebookHandle(
-        lead.facebookHandle || lead.website || lead.sourceUrl
-      );
+      const ytUrl =
+        normalizeYouTubeChannelUrl(lead.youtubeChannelUrl) ||
+        normalizeYouTubeChannelUrl(lead.sourceUrl) ||
+        normalizeYouTubeChannelUrl(lead.website) ||
+        normalizeYouTubeChannelUrl(lead.youtubeHandle);
+      const ytHandle = extractYouTubeHandle(lead.youtubeHandle || ytUrl);
       return {
         ...lead,
         instagramHandle: '',
         instagramMessage: '',
-        facebookHandle: fbHandle,
-        facebookMessage: fbHandle ? (lead.facebookMessage ?? '') : '',
+        youtubeChannelUrl: ytUrl,
+        youtubeHandle: ytHandle,
+        youtubeComment: ytUrl ? (lead.youtubeComment ?? '') : '',
       };
     });
 }
 
-export function selectScheduledFacebookProspects(
+export function selectScheduledYouTubeProspects(
   prospects: Prospect[],
   campaignId: string,
-  maxBatch = 5,
-  apiOnly = false
+  maxBatch: number = AUTOPILOT_LIMITS.allAtOnceBatchSize
 ): Prospect[] {
   const limit = clampInt(
     maxBatch,
-    5,
+    AUTOPILOT_LIMITS.allAtOnceBatchSize,
     AUTOPILOT_LIMITS.minBatchSize,
     AUTOPILOT_LIMITS.maxBatchSize
   );
 
   return prospects
-    .filter((p) => {
-      if (p.campaignId !== campaignId) return false;
-      if (p.status === 'archived' || p.facebookStatus === 'sent') return false;
-      if (!Boolean((p.facebookMessage ?? '').trim())) return false;
-      const hasPsid = isValidPsid(p.facebookPsid ?? '');
-      if (apiOnly) return hasPsid;
-      return hasPsid || Boolean(extractFacebookHandleFromProspect(p));
-    })
-    .sort((a, b) => {
-      const aApi = isValidPsid(a.facebookPsid ?? '') ? 1 : 0;
-      const bApi = isValidPsid(b.facebookPsid ?? '') ? 1 : 0;
-      return bApi - aApi;
-    })
+    .filter((p) => p.campaignId === campaignId && isYouTubeCommentSendable(p))
     .slice(0, limit);
 }
 
-function normalizeMatchText(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+export const DISPATCH_SYNC_GRACE_MS = 90_000;
+
+export interface AutopilotTickPlanInput {
+  autopilotEnabled: boolean;
+  lastKeywordAtIso: string | undefined;
+  lastEmailRunAtIso: string | undefined;
+  keywordIntervalMinutes: number;
+  emailIntervalMinutes: number;
+  nowMs?: number;
 }
 
-export function matchFacebookThreadToProspect(
-  prospect: Prospect,
-  threads: FacebookThreadSummary[]
-): FacebookThreadSummary | null {
-  if (!threads || threads.length === 0) return null;
-  const targets = [
-    normalizeMatchText(prospect.companyName),
-    normalizeMatchText(prospect.contactName),
-    normalizeMatchText(extractFacebookHandleFromProspect(prospect)),
-  ].filter((t) => t.length >= 4);
-
-  if (targets.length === 0) return null;
-
-  const matches = threads.filter((thread) => {
-    if (!isValidPsid(thread.psid)) return false;
-    const participant = normalizeMatchText(thread.participantName);
-    if (participant.length < 4) return false;
-    return targets.some((target) => participant === target || participant.includes(target) || target.includes(participant));
-  });
-
-  return matches.length === 1 ? matches[0] : null;
+export interface AutopilotTickPlan {
+  shouldRunKeyword: boolean;
+  shouldRunDispatch: boolean;
+  shouldDispatchAfterKeyword: (postKeywordNowMs: number, addedProspectsCount: number) => boolean;
 }
+
+export function evaluateAutopilotTickPlan(input: AutopilotTickPlanInput): AutopilotTickPlan {
+  if (!input.autopilotEnabled) {
+    return {
+      shouldRunKeyword: false,
+      shouldRunDispatch: false,
+      shouldDispatchAfterKeyword: () => false,
+    };
+  }
+
+  const nowMs = input.nowMs ?? Date.now();
+  const shouldRunKeyword = isScheduleDue(
+    input.lastKeywordAtIso,
+    input.keywordIntervalMinutes,
+    nowMs
+  );
+  const shouldRunDispatch = isScheduleDue(
+    input.lastEmailRunAtIso,
+    input.emailIntervalMinutes,
+    nowMs
+  );
+
+  return {
+    shouldRunKeyword,
+    shouldRunDispatch,
+    shouldDispatchAfterKeyword: (postKeywordNowMs: number, addedProspectsCount: number) => {
+      if (isScheduleDue(input.lastEmailRunAtIso, input.emailIntervalMinutes, postKeywordNowMs)) {
+        return true;
+      }
+      if (addedProspectsCount <= 0) {
+        return false;
+      }
+      const kMin = clampInt(
+        input.keywordIntervalMinutes,
+        5,
+        AUTOPILOT_LIMITS.minIntervalMinutes,
+        AUTOPILOT_LIMITS.maxIntervalMinutes
+      );
+      const eMin = clampInt(
+        input.emailIntervalMinutes,
+        5,
+        AUTOPILOT_LIMITS.minIntervalMinutes,
+        AUTOPILOT_LIMITS.maxIntervalMinutes
+      );
+      if (eMin > kMin) {
+        return false;
+      }
+      const remainingMs = getNextRunRemainingMs(
+        input.lastEmailRunAtIso,
+        eMin,
+        postKeywordNowMs
+      );
+      return remainingMs <= DISPATCH_SYNC_GRACE_MS;
+    },
+  };
+}
+
+export function formatCombinedDispatchStatus(params: {
+  sentCount: number;
+  commentedCount: number;
+  firstError?: string;
+}): string {
+  const parts: string[] = [];
+  if (params.sentCount > 0) {
+    parts.push(`${params.sentCount} ${params.sentCount === 1 ? 'email' : 'emails'}`);
+  }
+  if (params.commentedCount > 0) {
+    parts.push(
+      `${params.commentedCount} YouTube ${params.commentedCount === 1 ? 'comment' : 'comments'}`
+    );
+  }
+
+  if (parts.length > 0) {
+    const base = `Dispatched ${parts.join(' and ')} automatically on schedule.`;
+    return params.firstError ? `${base} (${params.firstError})` : base;
+  }
+
+  return params.firstError ? params.firstError : '';
+}
+

@@ -26,27 +26,11 @@ export type SourceEngine =
   | 'gemini_tavily'
   | 'youtube'
   | 'instagram'
-  | 'facebook'
   | 'sample';
 
 export type InstagramStatus = 'none' | 'drafted' | 'sent';
 
-export type FacebookStatus = 'none' | 'drafted' | 'sent';
-
-export interface FacebookPageSummary {
-  id: string;
-  name: string;
-  category: string;
-  link: string;
-}
-
-export interface FacebookThreadSummary {
-  conversationId: string;
-  psid: string;
-  participantName: string;
-  snippet: string;
-  updatedTime: string;
-}
+export type YouTubeCommentStatus = 'none' | 'drafted' | 'commented';
 
 export interface DiscoverySource {
   title: string;
@@ -58,8 +42,7 @@ export interface DiscoverySource {
     | 'gemini_search'
     | 'gemini_url_context'
     | 'youtube'
-    | 'instagram'
-    | 'facebook';
+    | 'instagram';
 }
 
 export interface Campaign {
@@ -71,6 +54,7 @@ export interface Campaign {
   senderName: string;
   searchProvider: SearchProvider;
   autoDraft: boolean;
+  youtubeCommentStyle?: string;
   autopilotEnabled?: boolean;
   keywordIntervalMinutes?: number;
   emailIntervalMinutes?: number;
@@ -107,11 +91,13 @@ export interface Prospect {
   instagramMessage: string;
   instagramStatus: InstagramStatus;
   instagramSentAtIso: string;
-  facebookHandle?: string;
-  facebookMessage?: string;
-  facebookStatus?: FacebookStatus;
-  facebookSentAtIso?: string;
-  facebookPsid?: string;
+  youtubeChannelUrl?: string;
+  youtubeHandle?: string;
+  youtubeComment?: string;
+  youtubeStatus?: YouTubeCommentStatus;
+  youtubeCommentedAtIso?: string;
+  youtubeVideoId?: string;
+  youtubeCommentId?: string;
 }
 
 export interface OutreachLog {
@@ -124,7 +110,7 @@ export interface OutreachLog {
   subject: string;
   gmailMessageId: string;
   gmailThreadId: string;
-  eventType: 'sent' | 'replied' | 'failed' | 'ig_sent' | 'fb_sent';
+  eventType: 'sent' | 'replied' | 'failed' | 'ig_sent' | 'yt_commented';
   note: string;
   createdAtIso?: string;
 }
@@ -143,8 +129,10 @@ export interface DiscoveredLead {
   emailBody?: string;
   instagramHandle?: string;
   instagramMessage?: string;
-  facebookHandle?: string;
-  facebookMessage?: string;
+  youtubeChannelUrl?: string;
+  youtubeHandle?: string;
+  youtubeComment?: string;
+  youtubeVideoId?: string;
 }
 
 export interface PipelineMetrics {
@@ -156,44 +144,6 @@ export interface PipelineMetrics {
   replyRatePct: number;
   instagramFound: number;
   instagramSent: number;
-  facebookFound?: number;
-  facebookSent?: number;
+  youtubeFound: number;
+  youtubeCommented: number;
 }
-
-export type ChatbotModelId = 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
-
-export type ChatbotRoleId = 'strategist' | 'copywriter' | 'pricing_coach';
-
-export interface ChatMessageItem {
-  id: string;
-  role: 'user' | 'model';
-  text: string;
-  model?: ChatbotModelId;
-  createdAtIso: string;
-}
-
-export interface ChatSession {
-  id: string;
-  ownerId: string;
-  title: string;
-  roleId: ChatbotRoleId;
-  model: ChatbotModelId;
-  updatedAtIso: string;
-  messages: ChatMessageItem[];
-}
-
-export type KnowledgeMediaType = 'text' | 'image' | 'audio';
-
-export interface KnowledgeItem {
-  id: string;
-  ownerId: string;
-  title: string;
-  category: 'case_study' | 'offer' | 'play' | 'asset';
-  content: string;
-  mediaType: KnowledgeMediaType;
-  mediaName?: string;
-  mediaMimeType?: string;
-  embedding: number[];
-  createdAtIso: string;
-}
-

@@ -1,18 +1,21 @@
 import type {
   Campaign,
   DiscoveredLead,
-  FacebookStatus,
   InstagramStatus,
   PipelineMetrics,
   Prospect,
   ProspectStatus,
   SearchProvider,
   SourceEngine,
+  YouTubeCommentStatus,
 } from '../types/agent.ts';
 import {
-  extractFacebookHandleFromProspect,
-  normalizeFacebookHandle,
-} from './facebookHelpers.ts';
+  DEFAULT_YOUTUBE_COMMENT_STYLE,
+  extractYouTubeChannelFromProspect,
+  extractYouTubeHandle,
+  extractYouTubeVideoId,
+  normalizeYouTubeChannelUrl,
+} from './youtubeHelpers.ts';
 
 export const BLUEPRINT_LIMITS = {
   id: 128,
@@ -20,6 +23,7 @@ export const BLUEPRINT_LIMITS = {
   targetAudience: 300,
   offerSummary: 800,
   senderName: 100,
+  youtubeCommentStyle: 500,
   companyName: 160,
   contactName: 120,
   contactRole: 120,
@@ -35,9 +39,11 @@ export const BLUEPRINT_LIMITS = {
   replySnippet: 500,
   instagramHandle: 60,
   instagramMessage: 1000,
-  facebookHandle: 100,
-  facebookMessage: 1000,
-  facebookPsid: 64,
+  youtubeChannelUrl: 300,
+  youtubeHandle: 100,
+  youtubeComment: 1000,
+  youtubeVideoId: 32,
+  youtubeCommentId: 128,
   logNote: 400,
 } as const;
 
@@ -63,15 +69,12 @@ export function toSafeExternalHref(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  // Reject whitespace or control chars
   if (/[\s\x00-\x1f\x7f]/.test(trimmed)) return '';
-  // Reject protocol-relative or root-relative paths
   if (trimmed.startsWith('/')) return '';
 
   const hasScheme = /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed);
   let candidate = trimmed;
   if (!hasScheme) {
-    // Only allow auto-https prefixing for plausible domain/host names containing a dot
     if (!/^[^\s/?#]+\.[^\s/?#]+/.test(trimmed)) return '';
     candidate = `https://${trimmed}`;
   }
@@ -179,8 +182,6 @@ const SHARED_PLATFORM_HOSTS = new Set([
   'stan.store',
   'carrd.co',
   'tiktok.com',
-  'facebook.com',
-  'fb.com',
   'linkedin.com',
   'twitter.com',
   'x.com',
@@ -201,11 +202,7 @@ export function normalizeLeadWebsiteKey(website: string): string {
       .split('/')
       .filter(Boolean);
     if (segments.length === 0) return host;
-    if ((host === 'facebook.com' || host === 'fb.com') && segments[0] === 'profile.php') {
-      const fbId = u.searchParams.get('id')?.trim();
-      if (fbId) return `${host}/profile/${fbId}`;
-    }
-    if ((host === 'youtube.com') && ['channel', 'c', 'user'].includes(segments[0]) && segments[1]) {
+    if (host === 'youtube.com' && ['channel', 'c', 'user'].includes(segments[0]) && segments[1]) {
       return `${host}/${segments[0]}/${segments[1]}`;
     }
     return `${host}/${segments[0]}`;
@@ -255,7 +252,6 @@ export function normalizeInstagramHandle(input: unknown): string {
   let raw = input.trim();
   if (!raw) return '';
 
-  // Extract handle from full Instagram URL if provided
   const urlMatch = raw.match(/(?:https?:\/\/)?(?:www\.)?(?:instagram\.com|instagr\.am|ig\.me\/m)\/([^/?#\s]+)/i);
   if (urlMatch && urlMatch[1]) {
     raw = urlMatch[1];
@@ -309,6 +305,18 @@ export function deduplicateLeads(
     if (cleanDomain) seenDomains.add(cleanDomain);
     seenNames.add(cleanNameKey);
 
+    const ytChannelUrl = clampString(
+      normalizeYouTubeChannelUrl(lead.youtubeChannelUrl) ||
+        normalizeYouTubeChannelUrl(lead.sourceUrl) ||
+        normalizeYouTubeChannelUrl(lead.website) ||
+        normalizeYouTubeChannelUrl(lead.youtubeHandle),
+      BLUEPRINT_LIMITS.youtubeChannelUrl
+    );
+    const ytHandle = clampString(
+      extractYouTubeHandle(lead.youtubeHandle || ytChannelUrl),
+      BLUEPRINT_LIMITS.youtubeHandle
+    );
+
     unique.push({
       companyName: cleanCompany,
       contactName: clampString(lead.contactName, BLUEPRINT_LIMITS.contactName),
@@ -323,8 +331,11 @@ export function deduplicateLeads(
       emailBody: clampString(lead.emailBody, BLUEPRINT_LIMITS.emailBody),
       instagramHandle: normalizeInstagramHandle(lead.instagramHandle),
       instagramMessage: clampString(lead.instagramMessage, BLUEPRINT_LIMITS.instagramMessage),
-      facebookHandle: normalizeFacebookHandle(lead.facebookHandle || lead.website || lead.sourceUrl),
-      facebookMessage: clampString(lead.facebookMessage, BLUEPRINT_LIMITS.facebookMessage),
+      youtubeChannelUrl: ytChannelUrl,
+      youtubeHandle: ytHandle,
+      youtubeComment: ytChannelUrl
+        ? clampString(lead.youtubeComment, BLUEPRINT_LIMITS.youtubeComment)
+        : '',
     });
   }
 
@@ -332,7 +343,7 @@ export function deduplicateLeads(
 }
 
 export const DEFAULT_AUTOMATION_OFFER =
-  "I'm a Make & AI agent builder who helps businesses automate messaging, emailing, and audience workflows at a reasonable price—backed by live builds like my Autonomous YouTube Lecture Comment AI Agent on Make.com (multilingual replies, auto-liking, and zero-hallucination guardrails).";
+  'I build Make & AI workflow automations that help businesses and YouTube creators automate messaging, customer emails, and daily follow-ups.';
 
 export function sanitizeCampaignInput(input: {
   ownerId: string;
@@ -342,6 +353,7 @@ export function sanitizeCampaignInput(input: {
   senderName: string;
   searchProvider: SearchProvider;
   autoDraft: boolean;
+  youtubeCommentStyle?: string;
   autopilotEnabled?: boolean;
   keywordIntervalMinutes?: number;
   emailIntervalMinutes?: number;
@@ -396,13 +408,16 @@ export function sanitizeCampaignInput(input: {
         : input.searchProvider === 'youtube'
         ? 'youtube'
         : input.searchProvider === 'instagram'
-        ? 'instagram'
+        ? 'all'
         : 'tavily',
     autoDraft: Boolean(input.autoDraft),
+    youtubeCommentStyle:
+      clampString(input.youtubeCommentStyle, BLUEPRINT_LIMITS.youtubeCommentStyle) ||
+      DEFAULT_YOUTUBE_COMMENT_STYLE,
     autopilotEnabled: Boolean(input.autopilotEnabled),
-    keywordIntervalMinutes: clampNum(input.keywordIntervalMinutes, 60, 5, 1440),
-    emailIntervalMinutes: clampNum(input.emailIntervalMinutes, 30, 5, 1440),
-    emailsPerBatch: clampNum(input.emailsPerBatch, 2, 1, 10),
+    keywordIntervalMinutes: clampNum(input.keywordIntervalMinutes, 5, 5, 1440),
+    emailIntervalMinutes: clampNum(input.emailIntervalMinutes, 5, 5, 1440),
+    emailsPerBatch: clampNum(input.emailsPerBatch, 100, 1, 100),
     keywordQueue: cleanList(input.keywordQueue, 30),
     usedKeywords: cleanList(input.usedKeywords, 40),
     lastKeywordAtIso: clampString(input.lastKeywordAtIso, 40),
@@ -433,11 +448,13 @@ export function sanitizeProspectInput(input: {
   instagramMessage?: string;
   instagramStatus?: InstagramStatus;
   instagramSentAtIso?: string;
-  facebookHandle?: string;
-  facebookMessage?: string;
-  facebookStatus?: FacebookStatus;
-  facebookSentAtIso?: string;
-  facebookPsid?: string;
+  youtubeChannelUrl?: string;
+  youtubeHandle?: string;
+  youtubeComment?: string;
+  youtubeStatus?: YouTubeCommentStatus;
+  youtubeCommentedAtIso?: string;
+  youtubeVideoId?: string;
+  youtubeCommentId?: string;
 }) {
   const validEngines: SourceEngine[] = [
     'tavily',
@@ -447,7 +464,6 @@ export function sanitizeProspectInput(input: {
     'gemini_tavily',
     'youtube',
     'instagram',
-    'facebook',
     'sample',
   ];
   const validStatuses: ProspectStatus[] = [
@@ -460,7 +476,7 @@ export function sanitizeProspectInput(input: {
     'archived',
   ];
   const validIgStatuses: InstagramStatus[] = ['none', 'drafted', 'sent'];
-  const validFbStatuses: FacebookStatus[] = ['none', 'drafted', 'sent'];
+  const validYtStatuses: YouTubeCommentStatus[] = ['none', 'drafted', 'commented'];
 
   const sourceEngine: SourceEngine =
     input.sourceEngine && validEngines.includes(input.sourceEngine)
@@ -483,20 +499,29 @@ export function sanitizeProspectInput(input: {
 
   const safeWebsite = clampString(toSafeExternalHref(input.website), BLUEPRINT_LIMITS.website);
   const safeSourceUrl = clampString(toSafeExternalHref(input.sourceUrl), BLUEPRINT_LIMITS.sourceUrl);
-  const cleanFbHandle = clampString(
-    normalizeFacebookHandle(input.facebookHandle) ||
-      normalizeFacebookHandle(safeWebsite) ||
-      normalizeFacebookHandle(safeSourceUrl),
-    BLUEPRINT_LIMITS.facebookHandle
+
+  const cleanYtUrl = clampString(
+    normalizeYouTubeChannelUrl(input.youtubeChannelUrl) ||
+      normalizeYouTubeChannelUrl(safeSourceUrl) ||
+      normalizeYouTubeChannelUrl(safeWebsite) ||
+      normalizeYouTubeChannelUrl(input.youtubeHandle),
+    BLUEPRINT_LIMITS.youtubeChannelUrl
   );
-  const cleanFbMessage = clampString(input.facebookMessage, BLUEPRINT_LIMITS.facebookMessage);
-  const cleanFbPsid = clampString(input.facebookPsid, BLUEPRINT_LIMITS.facebookPsid).replace(/\D/g, '');
-  const facebookStatus: FacebookStatus =
-    input.facebookStatus && validFbStatuses.includes(input.facebookStatus)
-      ? input.facebookStatus
-      : (cleanFbHandle || cleanFbPsid) && cleanFbMessage
+  const cleanYtHandle = clampString(
+    extractYouTubeHandle(input.youtubeHandle || cleanYtUrl),
+    BLUEPRINT_LIMITS.youtubeHandle
+  );
+  const cleanYtComment = clampString(input.youtubeComment, BLUEPRINT_LIMITS.youtubeComment);
+  const youtubeStatus: YouTubeCommentStatus =
+    input.youtubeStatus && validYtStatuses.includes(input.youtubeStatus)
+      ? input.youtubeStatus
+      : cleanYtUrl && cleanYtComment
       ? 'drafted'
       : 'none';
+  const cleanYtVideoId = clampString(
+    extractYouTubeVideoId(input.youtubeVideoId) || input.youtubeVideoId,
+    BLUEPRINT_LIMITS.youtubeVideoId
+  );
 
   return {
     ownerId: clampString(input.ownerId, BLUEPRINT_LIMITS.id),
@@ -521,11 +546,13 @@ export function sanitizeProspectInput(input: {
     instagramMessage: cleanIgMessage,
     instagramStatus,
     instagramSentAtIso: clampString(input.instagramSentAtIso, BLUEPRINT_LIMITS.sentAtIso),
-    facebookHandle: cleanFbHandle,
-    facebookMessage: cleanFbMessage,
-    facebookStatus,
-    facebookSentAtIso: clampString(input.facebookSentAtIso, BLUEPRINT_LIMITS.sentAtIso),
-    facebookPsid: cleanFbPsid,
+    youtubeChannelUrl: cleanYtUrl,
+    youtubeHandle: cleanYtHandle,
+    youtubeComment: cleanYtComment,
+    youtubeStatus,
+    youtubeCommentedAtIso: clampString(input.youtubeCommentedAtIso, BLUEPRINT_LIMITS.sentAtIso),
+    youtubeVideoId: cleanYtVideoId,
+    youtubeCommentId: clampString(input.youtubeCommentId, BLUEPRINT_LIMITS.youtubeCommentId),
   };
 }
 
@@ -566,6 +593,15 @@ export function buildMimeEmail(params: {
     .replace(/=+$/, '');
 }
 
+export function isEmailReadyToSend(p: Prospect): boolean {
+  return (
+    (p.status === 'drafted' || p.status === 'queued') &&
+    isValidEmail(p.email) &&
+    Boolean(p.emailSubject.trim()) &&
+    Boolean(p.emailBody.trim())
+  );
+}
+
 export function computePipelineMetrics(prospects: Prospect[]): PipelineMetrics {
   let readyToDraft = 0;
   let readyToSend = 0;
@@ -573,13 +609,13 @@ export function computePipelineMetrics(prospects: Prospect[]): PipelineMetrics {
   let replied = 0;
   let instagramFound = 0;
   let instagramSent = 0;
-  let facebookFound = 0;
-  let facebookSent = 0;
+  let youtubeFound = 0;
+  let youtubeCommented = 0;
 
   for (const p of prospects) {
     if (p.status === 'archived') continue;
     if (p.status === 'discovered') readyToDraft += 1;
-    if ((p.status === 'drafted' || p.status === 'queued') && isValidEmail(p.email)) {
+    if (isEmailReadyToSend(p)) {
       readyToSend += 1;
     }
     if (p.status === 'sent' || p.status === 'replied') {
@@ -594,11 +630,11 @@ export function computePipelineMetrics(prospects: Prospect[]): PipelineMetrics {
     if (p.instagramStatus === 'sent') {
       instagramSent += 1;
     }
-    if (extractFacebookHandleFromProspect(p) || p.facebookPsid) {
-      facebookFound += 1;
+    if (extractYouTubeChannelFromProspect(p)) {
+      youtubeFound += 1;
     }
-    if (p.facebookStatus === 'sent') {
-      facebookSent += 1;
+    if (p.youtubeStatus === 'commented') {
+      youtubeCommented += 1;
     }
   }
 
@@ -614,8 +650,8 @@ export function computePipelineMetrics(prospects: Prospect[]): PipelineMetrics {
     replyRatePct,
     instagramFound,
     instagramSent,
-    facebookFound,
-    facebookSent,
+    youtubeFound,
+    youtubeCommented,
   };
 }
 
@@ -628,8 +664,12 @@ export function filterProspects(
   return prospects.filter((p) => {
     if (statusFilter === 'has_ig') {
       if (!normalizeInstagramHandle(p.instagramHandle)) return false;
-    } else if (statusFilter === 'youtube') {
-      if (p.sourceEngine !== 'youtube' && !p.sourceUrl.toLowerCase().includes('youtube.com')) {
+    } else if (statusFilter === 'youtube' || statusFilter === 'has_yt') {
+      if (
+        p.sourceEngine !== 'youtube' &&
+        !extractYouTubeChannelFromProspect(p) &&
+        !p.sourceUrl.toLowerCase().includes('youtube.com')
+      ) {
         return false;
       }
     } else if (statusFilter === 'instagram') {
@@ -637,17 +677,6 @@ export function filterProspects(
         p.sourceEngine !== 'instagram' &&
         !p.sourceUrl.toLowerCase().includes('instagram.com') &&
         !p.website.toLowerCase().includes('instagram.com')
-      ) {
-        return false;
-      }
-    } else if (statusFilter === 'facebook') {
-      if (
-        p.sourceEngine !== 'facebook' &&
-        !extractFacebookHandleFromProspect(p) &&
-        !p.facebookPsid &&
-        !p.sourceUrl.toLowerCase().includes('facebook.com') &&
-        !p.website.toLowerCase().includes('facebook.com') &&
-        !p.sourceUrl.toLowerCase().includes('fb.com')
       ) {
         return false;
       }
@@ -660,7 +689,7 @@ export function filterProspects(
       p.contactName.toLowerCase().includes(q) ||
       p.email.toLowerCase().includes(q) ||
       p.instagramHandle.toLowerCase().includes(q) ||
-      (p.facebookHandle ?? '').toLowerCase().includes(q) ||
+      (p.youtubeHandle ?? '').toLowerCase().includes(q) ||
       p.location.toLowerCase().includes(q) ||
       p.fitReason.toLowerCase().includes(q)
     );
@@ -677,11 +706,12 @@ export function createSampleCampaignAndProspects(ownerId: string): {
     ownerId,
     name: 'Make & AI Automation Outreach',
     targetAudience:
-      'Independent specialty coffee roasters in Portland and Seattle handling wholesale emails and DMs manually',
+      'Independent specialty coffee roasters and YouTube coffee educators handling wholesale emails and comments manually',
     offerSummary: DEFAULT_AUTOMATION_OFFER,
     senderName: 'Alex Rivera',
     searchProvider: 'all',
     autoDraft: true,
+    youtubeCommentStyle: DEFAULT_YOUTUBE_COMMENT_STYLE,
   };
 
   const prospects: Prospect[] = [
@@ -712,6 +742,14 @@ export function createSampleCampaignAndProspects(ownerId: string): {
         "Hi Cascade Crest team — I'm a Make & AI agent builder and noticed your growing Portland wholesale program. I help brands automate their customer messaging, follow-up emails, and order workflows at a reasonable price. Open to seeing how it could save your team hours each week?",
       instagramStatus: 'drafted',
       instagramSentAtIso: '',
+      youtubeChannelUrl: 'https://www.youtube.com/@CascadeCrestRoast',
+      youtubeHandle: '@CascadeCrestRoast',
+      youtubeComment:
+        'Great dial-in breakdown on Portland single-origin roasts! Love seeing how hands-on your wholesale team is — let me know if you ever want to automate viewer Q&A and wholesale inquiry follow-ups on Make.',
+      youtubeStatus: 'drafted',
+      youtubeCommentedAtIso: '',
+      youtubeVideoId: '',
+      youtubeCommentId: '',
     },
     {
       id: 'sample_sound_beans',
@@ -738,6 +776,13 @@ export function createSampleCampaignAndProspects(ownerId: string): {
       instagramMessage: '',
       instagramStatus: 'none',
       instagramSentAtIso: '',
+      youtubeChannelUrl: '',
+      youtubeHandle: '',
+      youtubeComment: '',
+      youtubeStatus: 'none',
+      youtubeCommentedAtIso: '',
+      youtubeVideoId: '',
+      youtubeCommentId: '',
     },
     {
       id: 'sample_willamette_coffee',
@@ -766,8 +811,47 @@ export function createSampleCampaignAndProspects(ownerId: string): {
         "Hey Elena & team — I'm a Make & AI agent builder and saw you manage 18 restaurant accounts around Eugene. I help businesses automate customer messaging and follow-up emailing at a reasonable price—happy to share a quick workflow idea if helpful.",
       instagramStatus: 'sent',
       instagramSentAtIso: '2026-12-10T16:35:00.000Z',
+      youtubeChannelUrl: '',
+      youtubeHandle: '',
+      youtubeComment: '',
+      youtubeStatus: 'none',
+      youtubeCommentedAtIso: '',
+      youtubeVideoId: '',
+      youtubeCommentId: '',
     },
   ];
 
   return { campaign, prospects };
+}
+
+export function getSendableEmailProspects(prospects: Prospect[]): Prospect[] {
+  return prospects.filter(isEmailReadyToSend);
+}
+
+export async function runWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<PromiseSettledResult<R>[]> {
+  if (items.length === 0) return [];
+  const safeLimit = Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length));
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+  let cursor = 0;
+
+  const runners = Array.from({ length: safeLimit }, async () => {
+    while (true) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= items.length) break;
+      try {
+        const value = await worker(items[idx], idx);
+        results[idx] = { status: 'fulfilled', value };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
+    }
+  });
+
+  await Promise.all(runners);
+  return results;
 }

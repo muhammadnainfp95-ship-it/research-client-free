@@ -3,16 +3,8 @@ import type { User } from 'firebase/auth';
 import { Menu, Send, Zap } from 'lucide-react';
 import type {
   Campaign,
-  ChatbotModelId,
-  ChatbotRoleId,
-  ChatMessageItem,
-  ChatSession,
   DiscoveredLead,
   DiscoverySource,
-  FacebookPageSummary,
-  FacebookThreadSummary,
-  KnowledgeItem,
-  KnowledgeMediaType,
   OutreachLog,
   Prospect,
   SearchProvider,
@@ -23,75 +15,65 @@ import {
   DEFAULT_AUTOMATION_OFFER,
   deduplicateLeads,
   filterProspects,
+  getSendableEmailProspects,
   isValidEmail,
-  normalizeInstagramHandle,
+  runWithConcurrency,
 } from './utils/outreachLogic.ts';
 import {
-  extractFacebookHandleFromProspect,
-  isValidPsid,
-  normalizeFacebookHandle,
-} from './utils/facebookHelpers.ts';
+  clearProspectYouTubeComment,
+  DEFAULT_YOUTUBE_COMMENT_STYLE,
+  extractYouTubeChannelFromProspect,
+  extractYouTubeHandle,
+  extractYouTubeVideoId,
+  filterSendableYouTubeProspects,
+  hasUnresolvedTemplateTokens,
+  isNonSendableYouTubeReason,
+  isYouTubeCommentSendable,
+  normalizeYouTubeChannelUrl,
+} from './utils/youtubeHelpers.ts';
 import {
   AUTOPILOT_LIMITS,
   consumeNextKeyword,
-  isScheduleDue,
-  matchFacebookThreadToProspect,
+  evaluateAutopilotTickPlan,
+  formatCombinedDispatchStatus,
   mergeResearchedKeywords,
   normalizeAutopilotConfig,
   sanitizeKeywordList,
   selectScheduledEmailProspects,
-  selectScheduledFacebookProspects,
+  selectScheduledYouTubeProspects,
 } from './utils/autopilotLogic.ts';
 import {
   isGmailTokenFresh,
+  isGoogleTokenUsable,
   readGmailSessionPrefs,
-  TOKEN_REFRESH_BUFFER_MS,
   writeGmailSessionPrefs,
+  writePersistedGoogleSession,
 } from './utils/gmailSessionLogic.ts';
 import {
   auth,
   clearCachedGmailToken,
-  createChatMessageDoc,
-  createChatSessionDoc,
   createOutreachLogDoc,
   createProspectDoc,
-  deleteChatSessionDoc,
-  deleteKnowledgeItemDoc,
   deleteProspectDoc,
   ensureFreshGmailToken,
   fetchCampaignLogs,
   fetchCampaignProspects,
-  fetchChatSessions,
-  fetchKnowledgeItems,
   fetchUserCampaigns,
   getCachedGmailToken,
   getCachedGmailTokenExpiryMs,
   initFirebaseAuth,
-  markProspectFacebookSentDoc,
-  markProspectInstagramSentDoc,
   markProspectSentDoc,
   markProspectStatusDoc,
-  saveKnowledgeItemDoc,
+  markProspectYouTubeCommentedDoc,
   saveNewCampaign,
   signInWithGoogleGmail,
   signOutGoogle,
   subscribeGmailTokenChanges,
   testFirestoreConnection,
   updateCampaignFields,
-  updateChatSessionDoc,
   updateProspectDraftFields,
   upsertUserProfileDoc,
 } from './lib/firebase.ts';
-import {
-  connectFacebookOAuthPopup,
-  disconnectFacebookOAuth,
-  fetchFacebookAuthStatus,
-  fetchFacebookOAuthDiagnostics,
-  fetchFacebookPageConversations,
-  sendFacebookPageMessage,
-  syncFacebookAppDomain,
-  type FacebookOAuthDiagnostics,
-} from './lib/facebookAuth.ts';
 import { Sidebar, type WorkspaceView } from './components/Sidebar.tsx';
 import { DiscoveryBar } from './components/DiscoveryBar.tsx';
 import { ProspectTable } from './components/ProspectTable.tsx';
@@ -101,8 +83,6 @@ import { CampaignModal } from './components/CampaignModal.tsx';
 import { AddProspectModal } from './components/AddProspectModal.tsx';
 import { SentLogsView } from './components/SentLogsView.tsx';
 import { CampaignSetupView } from './components/CampaignSetupView.tsx';
-import { ChatbotView } from './components/ChatbotView.tsx';
-import { SmartMatchView } from './components/SmartMatchView.tsx';
 import { AutopilotView } from './components/AutopilotView.tsx';
 import { AutopilotConfirmModal } from './components/AutopilotConfirmModal.tsx';
 
@@ -117,50 +97,6 @@ function withNormalizedAutopilot(c: Campaign): Campaign {
   return { ...c, ...normalizeAutopilotConfig(c) };
 }
 
-function createStarterKnowledgeItems(ownerId: string): KnowledgeItem[] {
-  const nowIso = new Date().toISOString();
-  return [
-    {
-      id: 'kb_yt_comment_agent',
-      ownerId,
-      title: 'YouTube Lecture Comment AI Agent (Make.com)',
-      category: 'case_study',
-      content:
-        'Autonomous YouTube comment management pipeline built on Make.com + YouTube Data API v3. Monitors new lecture/video comments, isolates each thread by commentId, matches English, Urdu script, and Roman Urdu natively, auto-likes positive student feedback, and enforces strict zero-hallucination and spam/toxicity guardrails.',
-      mediaType: 'text',
-      mediaName: '',
-      mediaMimeType: '',
-      embedding: [],
-      createdAtIso: nowIso,
-    },
-    {
-      id: 'kb_make_automation_offer',
-      ownerId,
-      title: 'Messaging, Email & IG DM Automation Offer',
-      category: 'offer',
-      content:
-        'Make & AI agent builder helping creators, educators, and small businesses automate customer messaging, Instagram DMs, comment-to-DM workflows, and recurring emails at a reasonable price.',
-      mediaType: 'text',
-      mediaName: '',
-      mediaMimeType: '',
-      embedding: [],
-      createdAtIso: nowIso,
-    },
-  ];
-}
-
-function createDefaultChatSession(ownerId: string): ChatSession {
-  return {
-    id: makeId('chat'),
-    ownerId,
-    title: 'Make & AI Strategy Chat',
-    roleId: 'strategist',
-    model: 'gemini-4-hydrogen',
-    updatedAtIso: new Date().toISOString(),
-    messages: [],
-  };
-}
-
 export default function App() {
   const initialDemo = useMemo(() => {
     const base = createSampleCampaignAndProspects('local_preview');
@@ -171,7 +107,7 @@ export default function App() {
   }, []);
 
   const [user, setUser] = useState<User | null>(null);
-  const [gmailToken, setGmailToken] = useState<string | null>(null);
+  const [gmailToken, setGmailToken] = useState<string | null>(() => getCachedGmailToken());
   const [gmailTokenExpiresAtMs, setGmailTokenExpiresAtMs] = useState<number>(() =>
     getCachedGmailTokenExpiryMs()
   );
@@ -188,27 +124,44 @@ export default function App() {
   const [firecrawlConfigured, setFirecrawlConfigured] = useState(false);
   const [geminiConfigured, setGeminiConfigured] = useState(true);
 
-  const [facebookConfigured, setFacebookConfigured] = useState(false);
-  const [facebookConnected, setFacebookConnected] = useState(false);
-  const [facebookUserName, setFacebookUserName] = useState('');
-  const [facebookPages, setFacebookPages] = useState<FacebookPageSummary[]>([]);
-  const [selectedFacebookPageId, setSelectedFacebookPageId] = useState('');
-  const [facebookThreads, setFacebookThreads] = useState<FacebookThreadSummary[]>([]);
-  const [facebookPagesError, setFacebookPagesError] = useState('');
-  const [facebookDiagnostics, setFacebookDiagnostics] = useState<FacebookOAuthDiagnostics | null>(
-    null
-  );
-  const [isCheckingFacebookDomain, setIsCheckingFacebookDomain] = useState(false);
-  const [isSyncingFacebookDomain, setIsSyncingFacebookDomain] = useState(false);
-  const [facebookDomainMessage, setFacebookDomainMessage] = useState('');
-  const [isConnectingFacebook, setIsConnectingFacebook] = useState(false);
-  const [isLoadingFacebookThreads, setIsLoadingFacebookThreads] = useState(false);
-  const [isSyncingAutopilotFb, setIsSyncingAutopilotFb] = useState(false);
-  const [isSendingFacebookApi, setIsSendingFacebookApi] = useState(false);
+  const [includeYouTubeInAutopilot, setIncludeYouTubeInAutopilot] = useState(true);
+  const [autoPostYouTubeOnTick, setAutoPostYouTubeOnTick] = useState(true);
+  const [autoPostYouTubeAfterDiscovery, setAutoPostYouTubeAfterDiscovery] = useState(true);
+  const [prioritizeFrequentCreators, setPrioritizeFrequentCreators] = useState<boolean>(() => {
+    try {
+      const saved =
+        typeof window !== 'undefined'
+          ? window.localStorage.getItem('prospectflow_prioritize_frequent_creators')
+          : null;
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const prioritizeFrequentCreatorsRef = useRef(prioritizeFrequentCreators);
+  prioritizeFrequentCreatorsRef.current = prioritizeFrequentCreators;
+  useEffect(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(
+          'prospectflow_prioritize_frequent_creators',
+          String(prioritizeFrequentCreators)
+        );
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [prioritizeFrequentCreators]);
+  const [isFindingYouTubeVideo, setIsFindingYouTubeVideo] = useState(false);
+  const [isRegeneratingYouTubeComment, setIsRegeneratingYouTubeComment] = useState(false);
+  const [postingYouTubeId, setPostingYouTubeId] = useState<string | null>(null);
+  const [isPostingYouTubeBatch, setIsPostingYouTubeBatch] = useState(false);
 
   const [campaigns, setCampaigns] = useState<Campaign[]>([initialDemo.campaign]);
   const [activeCampaignId, setActiveCampaignId] = useState<string>(initialDemo.campaign.id);
   const [prospects, setProspects] = useState<Prospect[]>(initialDemo.prospects);
+  const prospectsRef = useRef(prospects);
+  prospectsRef.current = prospects;
   const [logs, setLogs] = useState<OutreachLog[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(false);
 
@@ -233,6 +186,7 @@ export default function App() {
   const [isFindingEmailsBatch, setIsFindingEmailsBatch] = useState(false);
 
   const [pendingSendProspects, setPendingSendProspects] = useState<Prospect[]>([]);
+  const [pendingYouTubeCommentProspects, setPendingYouTubeCommentProspects] = useState<Prospect[]>([]);
   const [isSendingGmail, setIsSendingGmail] = useState(false);
   const [sendProgress, setSendProgress] = useState('');
 
@@ -248,17 +202,6 @@ export default function App() {
   const [isRunningAutopilotCycle, setIsRunningAutopilotCycle] = useState(false);
   const [autopilotStatusText, setAutopilotStatusText] = useState('');
   const [keywordRationale, setKeywordRationale] = useState('');
-
-  const [initialChat] = useState<ChatSession>(() => createDefaultChatSession('local_preview'));
-  const [chatSessions, setChatSessions] = useState<ChatSession[]>([initialChat]);
-  const [activeChatSessionId, setActiveChatSessionId] = useState<string>(initialChat.id);
-  const [isChatSending, setIsChatSending] = useState(false);
-  const [chatError, setChatError] = useState('');
-
-  const [knowledgeItems, setKnowledgeItems] = useState<KnowledgeItem[]>(() =>
-    createStarterKnowledgeItems('local_preview')
-  );
-  const [prospectEmbeddings, setProspectEmbeddings] = useState<Record<string, number[]>>({});
 
   const activeCampaign = useMemo(
     () =>
@@ -280,37 +223,15 @@ export default function App() {
           exaConfigured?: boolean;
           firecrawlConfigured?: boolean;
           geminiConfigured?: boolean;
-          facebookOAuthConfigured?: boolean;
         }) => {
           setTavilyConfigured(Boolean(data.tavilyConfigured));
           setExaConfigured(Boolean(data.exaConfigured));
           setFirecrawlConfigured(Boolean(data.firecrawlConfigured));
           setGeminiConfigured(Boolean(data.geminiConfigured));
-          setFacebookConfigured(Boolean(data.facebookOAuthConfigured));
         }
       )
       .catch(() => {
         // Ignore transient health check error
-      });
-
-    fetchFacebookAuthStatus()
-      .then((fb) => {
-        setFacebookConfigured(fb.configured);
-        setFacebookConnected(fb.connected);
-        setFacebookUserName(fb.user?.name ?? '');
-        setFacebookPages(fb.pages);
-        setFacebookPagesError(fb.pagesError ?? '');
-        if (fb.pages.length > 0) {
-          setSelectedFacebookPageId(fb.pages[0].id);
-        }
-        if (fb.configured && !fb.connected) {
-          void fetchFacebookOAuthDiagnostics()
-            .then((diag) => setFacebookDiagnostics(diag))
-            .catch(() => {});
-        }
-      })
-      .catch(() => {
-        // Ignore transient status error
       });
 
     try {
@@ -322,13 +243,29 @@ export default function App() {
           prospects?: Prospect[];
           logs?: OutreachLog[];
         };
-        const extMigParsed = parsed as { unifiedDefaultMigrated?: boolean };
+        const extMigParsed = parsed as {
+          unifiedDefaultMigrated?: boolean;
+          schedule5mMigrated?: boolean;
+        };
         if (Array.isArray(parsed.campaigns) && parsed.campaigns.length > 0) {
-          const nextCampaigns = parsed.campaigns.map((c) =>
-            withNormalizedAutopilot(
-              extMigParsed.unifiedDefaultMigrated ? c : { ...c, searchProvider: 'all' as const }
-            )
-          );
+          const nextCampaigns = parsed.campaigns.map((c) => {
+            const migratedProvider: SearchProvider =
+              !extMigParsed.unifiedDefaultMigrated || c.searchProvider === 'instagram'
+                ? 'all'
+                : c.searchProvider;
+            const migratedSchedule = !extMigParsed.schedule5mMigrated
+              ? {
+                  keywordIntervalMinutes: 5,
+                  emailIntervalMinutes: 5,
+                  emailsPerBatch: AUTOPILOT_LIMITS.allAtOnceBatchSize,
+                }
+              : {};
+            return withNormalizedAutopilot({
+              ...c,
+              ...migratedSchedule,
+              searchProvider: migratedProvider,
+            });
+          });
           setCampaigns(nextCampaigns);
           setActiveCampaignId(parsed.activeCampaignId || nextCampaigns[0].id);
         }
@@ -340,27 +277,18 @@ export default function App() {
               instagramMessage: p.instagramMessage ?? '',
               instagramStatus: p.instagramStatus ?? 'none',
               instagramSentAtIso: p.instagramSentAtIso ?? '',
-              facebookHandle: p.facebookHandle ?? '',
-              facebookMessage: p.facebookMessage ?? '',
-              facebookStatus: p.facebookStatus ?? 'none',
-              facebookSentAtIso: p.facebookSentAtIso ?? '',
-              facebookPsid: p.facebookPsid ?? '',
+              youtubeChannelUrl: p.youtubeChannelUrl ?? '',
+              youtubeHandle: p.youtubeHandle ?? '',
+              youtubeComment: p.youtubeComment ?? '',
+              youtubeStatus: p.youtubeStatus ?? 'none',
+              youtubeCommentedAtIso: p.youtubeCommentedAtIso ?? '',
+              youtubeVideoId: p.youtubeVideoId ?? '',
+              youtubeCommentId: p.youtubeCommentId ?? '',
             }))
           );
         }
         if (Array.isArray(parsed.logs)) {
           setLogs(parsed.logs);
-        }
-        const extParsed = parsed as {
-          chatSessions?: ChatSession[];
-          knowledgeItems?: KnowledgeItem[];
-        };
-        if (Array.isArray(extParsed.chatSessions) && extParsed.chatSessions.length > 0) {
-          setChatSessions(extParsed.chatSessions);
-          setActiveChatSessionId(extParsed.chatSessions[0].id);
-        }
-        if (Array.isArray(extParsed.knowledgeItems) && extParsed.knowledgeItems.length > 0) {
-          setKnowledgeItems(extParsed.knowledgeItems);
         }
       }
     } catch {
@@ -396,19 +324,24 @@ export default function App() {
     };
   }, []);
 
-  // Clear expired in-memory Gmail OAuth token cleanly so UI prompts user-initiated reconnect
+  // Clear expired Google OAuth tokens cleanly without triggering blocked background popups
   useEffect(() => {
-    if (!gmailToken || gmailTokenExpiresAtMs <= 0) return;
-    const msUntilStale = gmailTokenExpiresAtMs - TOKEN_REFRESH_BUFFER_MS - Date.now();
-    if (msUntilStale <= 0) {
+    if (!gmailToken || !gmailTokenExpiresAtMs) return;
+
+    if (!isGoogleTokenUsable(gmailTokenExpiresAtMs)) {
       clearCachedGmailToken();
       return;
     }
-    const timerId = window.setTimeout(() => {
-      clearCachedGmailToken();
-    }, msUntilStale);
+
+    const msUntilHardExpiry = Math.max(1_000, gmailTokenExpiresAtMs - Date.now());
+    const expiryTimerId = window.setTimeout(() => {
+      if (!isGoogleTokenUsable(getCachedGmailTokenExpiryMs())) {
+        clearCachedGmailToken();
+      }
+    }, msUntilHardExpiry);
+
     return () => {
-      window.clearTimeout(timerId);
+      window.clearTimeout(expiryTimerId);
     };
   }, [gmailToken, gmailTokenExpiresAtMs]);
 
@@ -423,24 +356,14 @@ export default function App() {
           activeCampaignId,
           prospects,
           logs,
-          chatSessions,
-          knowledgeItems,
           unifiedDefaultMigrated: true,
+          schedule5mMigrated: true,
         })
       );
     } catch {
       // Ignore storage quota issues
     }
-  }, [
-    authInitialized,
-    user,
-    campaigns,
-    activeCampaignId,
-    prospects,
-    logs,
-    chatSessions,
-    knowledgeItems,
-  ]);
+  }, [authInitialized, user, campaigns, activeCampaignId, prospects, logs]);
 
   const loadedCloudUidRef = useRef<string | null>(null);
 
@@ -464,12 +387,43 @@ export default function App() {
             senderName: authDisplayNameFallback(currentUser),
             searchProvider: 'all',
             autoDraft: true,
+            youtubeCommentStyle: DEFAULT_YOUTUBE_COMMENT_STYLE,
           });
           await saveNewCampaign(starterCampaign);
           userCampaigns = [starterCampaign];
         }
 
-        const normalizedCampaigns = userCampaigns.map((c) => withNormalizedAutopilot(c));
+        const cloud5mFlagKey = `prospectflow_cloud_5m_migrated_${uid}`;
+        let needs5mMigration = false;
+        try {
+          needs5mMigration = !window.localStorage.getItem(cloud5mFlagKey);
+        } catch {
+          needs5mMigration = false;
+        }
+
+        const normalizedCampaigns = userCampaigns.map((c) =>
+          withNormalizedAutopilot({
+            ...c,
+            searchProvider: c.searchProvider === 'instagram' ? 'all' : c.searchProvider,
+            ...(needs5mMigration
+              ? {
+                  keywordIntervalMinutes: 5,
+                  emailIntervalMinutes: 5,
+                  emailsPerBatch: AUTOPILOT_LIMITS.allAtOnceBatchSize,
+                }
+              : {}),
+          })
+        );
+        if (needs5mMigration) {
+          try {
+            window.localStorage.setItem(cloud5mFlagKey, '1');
+          } catch {
+            // Ignore storage errors
+          }
+          void Promise.all(
+            normalizedCampaigns.map((camp) => updateCampaignFields(camp, uid).catch(() => {}))
+          );
+        }
         setCampaigns(normalizedCampaigns);
         const targetId =
           preferredCampaignId && normalizedCampaigns.some((c) => c.id === preferredCampaignId)
@@ -477,37 +431,12 @@ export default function App() {
             : normalizedCampaigns[0].id;
         setActiveCampaignId(targetId);
 
-        const [loadedProspects, loadedLogs, loadedChats, loadedKb] = await Promise.all([
+        const [loadedProspects, loadedLogs] = await Promise.all([
           fetchCampaignProspects(uid, targetId),
           fetchCampaignLogs(uid, targetId),
-          fetchChatSessions(uid),
-          fetchKnowledgeItems(uid),
         ]);
         setProspects(loadedProspects);
         setLogs(loadedLogs);
-
-        if (loadedChats.length > 0) {
-          setChatSessions(loadedChats);
-          setActiveChatSessionId(loadedChats[0].id);
-        } else {
-          const starterChat = createDefaultChatSession(uid);
-          await createChatSessionDoc(starterChat);
-          setChatSessions([starterChat]);
-          setActiveChatSessionId(starterChat.id);
-        }
-
-        if (loadedKb.length > 0) {
-          setKnowledgeItems(loadedKb);
-        } else {
-          const starterKb = createStarterKnowledgeItems(uid).map((item) => ({
-            ...item,
-            id: `${item.id}_${uid.slice(0, 6)}`,
-          }));
-          for (const item of starterKb) {
-            await saveKnowledgeItemDoc(item);
-          }
-          setKnowledgeItems(starterKb);
-        }
 
         setSelectedIds([]);
         setActiveProspectId(null);
@@ -566,7 +495,10 @@ export default function App() {
     setGlobalNotice('');
     try {
       const hint = user?.email || gmailPrefs.emailHint || undefined;
-      const result = await signInWithGoogleGmail({ emailHint: hint });
+      const result = await signInWithGoogleGmail({
+        emailHint: hint,
+        forceConsent: Boolean(user),
+      });
       setUser(result.user);
       setGmailToken(result.accessToken);
       setGmailTokenExpiresAtMs(getCachedGmailTokenExpiryMs());
@@ -589,6 +521,9 @@ export default function App() {
       keepSignedIn: checked,
       emailHint: checked ? (user?.email ?? gmailPrefs.emailHint) : '',
     });
+    if (!checked) {
+      writePersistedGoogleSession(window.localStorage, null);
+    }
     setGmailPrefs(nextPrefs);
   };
 
@@ -611,11 +546,6 @@ export default function App() {
     setLogs([]);
     setSelectedIds([]);
     setActiveProspectId(null);
-    const defaultChat = createDefaultChatSession('local_preview');
-    setChatSessions([defaultChat]);
-    setActiveChatSessionId(defaultChat.id);
-    setKnowledgeItems(createStarterKnowledgeItems('local_preview'));
-    setProspectEmbeddings({});
   };
 
   const updateCampaignLocalAndCloud = useCallback(
@@ -630,6 +560,56 @@ export default function App() {
     [user]
   );
 
+  const removeNonSendableYouTubeComments = useCallback(
+    async (badIds: string[]) => {
+      if (badIds.length === 0) return;
+      const badSet = new Set(badIds);
+      const authUser = user ?? auth.currentUser;
+      const toPersist: Prospect[] = [];
+
+      for (const p of prospectsRef.current) {
+        if (!badSet.has(p.id) || p.status === 'archived') continue;
+        const cleared = clearProspectYouTubeComment(p);
+        if (
+          cleared.youtubeComment !== p.youtubeComment ||
+          cleared.youtubeStatus !== p.youtubeStatus ||
+          cleared.youtubeVideoId !== p.youtubeVideoId
+        ) {
+          toPersist.push(cleared);
+        }
+      }
+
+      if (toPersist.length > 0) {
+        setProspects((prev) =>
+          prev.map((p) => {
+            if (!badSet.has(p.id) || p.status === 'archived') return p;
+            return clearProspectYouTubeComment(p);
+          })
+        );
+      }
+      setPendingYouTubeCommentProspects((prev) => prev.filter((p) => !badSet.has(p.id)));
+      if (authUser && toPersist.length > 0) {
+        const cloudTargets = toPersist.filter(
+          (item) => !item.id.startsWith('sample_') && item.ownerId === authUser.uid
+        );
+        if (cloudTargets.length > 0) {
+          await Promise.all(
+            cloudTargets.map((item) => updateProspectDraftFields(item).catch(() => {}))
+          );
+        }
+      }
+    },
+    [user]
+  );
+
+  const handleRemoveYouTubeComment = useCallback(
+    async (prospect: Prospect) => {
+      await removeNonSendableYouTubeComments([prospect.id]);
+      setGlobalNotice(`Removed YouTube comment from queue for ${prospect.companyName}.`);
+    },
+    [removeNonSendableYouTubeComments]
+  );
+
   const handleCreateCampaign = async (input: {
     name: string;
     targetAudience: string;
@@ -637,6 +617,7 @@ export default function App() {
     senderName: string;
     searchProvider: SearchProvider;
     autoDraft: boolean;
+    youtubeCommentStyle: string;
   }) => {
     const ownerId = user?.uid ?? 'local_preview';
     const newCamp = withNormalizedAutopilot({
@@ -665,14 +646,17 @@ export default function App() {
     prospect: Prospect,
     campaignContext: Campaign = activeCampaign,
     emailOnly = false,
-    includeFacebook = false
+    includeYouTube = true,
+    customCommentPrompt = '',
+    videoTitle = ''
   ): Promise<{
     subject: string;
     body: string;
     instagramMessage: string;
-    facebookMessage: string;
+    youtubeComment: string;
   }> => {
-    const allowFb = !emailOnly || includeFacebook;
+    const ytChannelUrl = extractYouTubeChannelFromProspect(prospect);
+    const allowYt = (!emailOnly || includeYouTube) && Boolean(ytChannelUrl);
     const res = await fetch('/api/agent/draft', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -682,12 +666,16 @@ export default function App() {
         contactRole: prospect.contactRole,
         website: prospect.website,
         instagramHandle: emailOnly ? '' : prospect.instagramHandle,
-        facebookHandle: allowFb ? extractFacebookHandleFromProspect(prospect) : '',
+        youtubeChannelUrl: allowYt ? ytChannelUrl : '',
+        youtubeCommentStyle:
+          campaignContext.youtubeCommentStyle || DEFAULT_YOUTUBE_COMMENT_STYLE,
+        customCommentPrompt,
+        videoTitle,
         fitReason: prospect.fitReason,
         offerSummary: campaignContext.offerSummary,
         senderName: campaignContext.senderName,
         emailOnly,
-        includeFacebook,
+        includeYouTube: allowYt,
       }),
     });
 
@@ -695,7 +683,7 @@ export default function App() {
       subject?: string;
       body?: string;
       instagramMessage?: string;
-      facebookMessage?: string;
+      youtubeComment?: string;
       message?: string;
     };
     if (!res.ok) {
@@ -705,7 +693,7 @@ export default function App() {
       subject: data.subject ?? '',
       body: data.body ?? '',
       instagramMessage: emailOnly ? '' : data.instagramMessage ?? '',
-      facebookMessage: allowFb ? data.facebookMessage ?? '' : '',
+      youtubeComment: allowYt ? data.youtubeComment ?? '' : '',
     };
   };
 
@@ -720,35 +708,29 @@ export default function App() {
     setDraftingId(prospect.id);
     setDiscoveryError('');
     try {
-      const draft = await requestAiDraft(prospect);
-      const nextIgMsg = draft.instagramMessage || prospect.instagramMessage;
-      const cleanHandle = normalizeInstagramHandle(prospect.instagramHandle);
-      const nextIgStatus: Prospect['instagramStatus'] =
-        prospect.instagramStatus === 'sent'
-          ? 'sent'
-          : cleanHandle && nextIgMsg
-          ? 'drafted'
-          : 'none';
-
-      const nextFbMsg = draft.facebookMessage || prospect.facebookMessage || '';
-      const cleanFbHandle = extractFacebookHandleFromProspect(prospect);
-      const nextFbStatus: NonNullable<Prospect['facebookStatus']> =
-        prospect.facebookStatus === 'sent'
-          ? 'sent'
-          : (cleanFbHandle || prospect.facebookPsid) && nextFbMsg
+      const draft = await requestAiDraft(prospect, activeCampaign, false, true);
+      const ytChannelUrl = extractYouTubeChannelFromProspect(prospect);
+      const ytHandle = prospect.youtubeHandle || extractYouTubeHandle(ytChannelUrl);
+      const candidateYtComment = (draft.youtubeComment || prospect.youtubeComment || '').trim();
+      const nextYtComment =
+        candidateYtComment.length >= 5 && !hasUnresolvedTemplateTokens(candidateYtComment)
+          ? candidateYtComment
+          : '';
+      const nextYtStatus: NonNullable<Prospect['youtubeStatus']> =
+        prospect.youtubeStatus === 'commented'
+          ? 'commented'
+          : ytChannelUrl && nextYtComment
           ? 'drafted'
           : 'none';
 
       const updated: Prospect = {
         ...prospect,
-        instagramHandle: cleanHandle,
-        facebookHandle: cleanFbHandle,
+        youtubeChannelUrl: ytChannelUrl,
+        youtubeHandle: ytHandle,
         emailSubject: draft.subject,
         emailBody: draft.body,
-        instagramMessage: nextIgMsg,
-        instagramStatus: nextIgStatus,
-        facebookMessage: nextFbMsg,
-        facebookStatus: nextFbStatus,
+        youtubeComment: nextYtComment,
+        youtubeStatus: nextYtStatus,
         status: prospect.status === 'discovered' ? 'drafted' : prospect.status,
       };
       await handleSaveProspectDraft(updated);
@@ -775,20 +757,21 @@ export default function App() {
           website: prospect.website,
           offerSummary: activeCampaign.offerSummary,
           senderName: activeCampaign.senderName,
+          youtubeCommentStyle:
+            activeCampaign.youtubeCommentStyle || DEFAULT_YOUTUBE_COMMENT_STYLE,
         }),
       });
       const data = (await res.json()) as {
         email?: string;
-        instagramHandle?: string;
-        facebookHandle?: string;
+        youtubeChannelUrl?: string;
+        youtubeHandle?: string;
         contactName?: string;
         contactRole?: string;
         location?: string;
         fitReason?: string;
         emailSubject?: string;
         emailBody?: string;
-        instagramMessage?: string;
-        facebookMessage?: string;
+        youtubeComment?: string;
         message?: string;
       };
       if (!res.ok) {
@@ -796,42 +779,40 @@ export default function App() {
       }
 
       const nextEmail = data.email && isValidEmail(data.email) ? data.email : prospect.email;
-      const foundIg = normalizeInstagramHandle(data.instagramHandle ?? '');
-      const nextIgHandle = foundIg || normalizeInstagramHandle(prospect.instagramHandle);
-      const foundFb = normalizeFacebookHandle(data.facebookHandle ?? '');
-      const nextFbHandle = foundFb || extractFacebookHandleFromProspect(prospect);
+      const foundYtUrl = normalizeYouTubeChannelUrl(data.youtubeChannelUrl ?? '');
+      const nextYtUrl = foundYtUrl || extractYouTubeChannelFromProspect(prospect);
+      const nextYtHandle =
+        extractYouTubeHandle(nextYtUrl) ||
+        data.youtubeHandle ||
+        prospect.youtubeHandle ||
+        '';
       const nextSubject = data.emailSubject || prospect.emailSubject;
       const nextBody = data.emailBody || prospect.emailBody;
-      const nextIgMessage = data.instagramMessage || prospect.instagramMessage;
-      const nextFbMessage = data.facebookMessage || prospect.facebookMessage || '';
-      const nextIgStatus: Prospect['instagramStatus'] =
-        prospect.instagramStatus === 'sent'
-          ? 'sent'
-          : nextIgHandle && nextIgMessage
-          ? 'drafted'
-          : 'none';
-      const nextFbStatus: NonNullable<Prospect['facebookStatus']> =
-        prospect.facebookStatus === 'sent'
-          ? 'sent'
-          : (nextFbHandle || prospect.facebookPsid) && nextFbMessage
+      const candidateYtComment = (data.youtubeComment || prospect.youtubeComment || '').trim();
+      const nextYtComment =
+        candidateYtComment.length >= 5 && !hasUnresolvedTemplateTokens(candidateYtComment)
+          ? candidateYtComment
+          : '';
+      const nextYtStatus: NonNullable<Prospect['youtubeStatus']> =
+        prospect.youtubeStatus === 'commented'
+          ? 'commented'
+          : nextYtUrl && nextYtComment
           ? 'drafted'
           : 'none';
 
       const updated: Prospect = {
         ...prospect,
         email: nextEmail,
-        instagramHandle: nextIgHandle,
-        facebookHandle: nextFbHandle,
+        youtubeChannelUrl: nextYtUrl,
+        youtubeHandle: nextYtHandle,
         contactName: data.contactName || prospect.contactName,
         contactRole: data.contactRole || prospect.contactRole,
         location: data.location || prospect.location,
         fitReason: data.fitReason || prospect.fitReason,
         emailSubject: nextSubject,
         emailBody: nextBody,
-        instagramMessage: nextIgMessage,
-        instagramStatus: nextIgStatus,
-        facebookMessage: nextFbMessage,
-        facebookStatus: nextFbStatus,
+        youtubeComment: nextYtComment,
+        youtubeStatus: nextYtStatus,
         status:
           prospect.status === 'discovered' && nextSubject && nextBody
             ? 'drafted'
@@ -841,8 +822,7 @@ export default function App() {
 
       const foundBits: string[] = [];
       if (data.email && isValidEmail(data.email)) foundBits.push(data.email);
-      if (foundIg) foundBits.push(`@${foundIg}`);
-      if (foundFb) foundBits.push(`fb/${foundFb}`);
+      if (foundYtUrl) foundBits.push(nextYtHandle || 'YouTube');
       setGlobalNotice(
         foundBits.length > 0
           ? `Gemini scanned ${prospect.companyName} and found ${foundBits.join(' & ')}.`
@@ -868,34 +848,29 @@ export default function App() {
     try {
       for (const target of targets) {
         try {
-          const draft = await requestAiDraft(target);
-          const nextIgMsg = draft.instagramMessage || target.instagramMessage;
-          const cleanHandle = normalizeInstagramHandle(target.instagramHandle);
-          const nextIgStatus: Prospect['instagramStatus'] =
-            target.instagramStatus === 'sent'
-              ? 'sent'
-              : cleanHandle && nextIgMsg
-              ? 'drafted'
-              : 'none';
-          const nextFbMsg = draft.facebookMessage || target.facebookMessage || '';
-          const cleanFbHandle = extractFacebookHandleFromProspect(target);
-          const nextFbStatus: NonNullable<Prospect['facebookStatus']> =
-            target.facebookStatus === 'sent'
-              ? 'sent'
-              : (cleanFbHandle || target.facebookPsid) && nextFbMsg
+          const draft = await requestAiDraft(target, activeCampaign, false, true);
+          const ytChannelUrl = extractYouTubeChannelFromProspect(target);
+          const ytHandle = target.youtubeHandle || extractYouTubeHandle(ytChannelUrl);
+          const candidateYtComment = (draft.youtubeComment || target.youtubeComment || '').trim();
+          const nextYtComment =
+            candidateYtComment.length >= 5 && !hasUnresolvedTemplateTokens(candidateYtComment)
+              ? candidateYtComment
+              : '';
+          const nextYtStatus: NonNullable<Prospect['youtubeStatus']> =
+            target.youtubeStatus === 'commented'
+              ? 'commented'
+              : ytChannelUrl && nextYtComment
               ? 'drafted'
               : 'none';
 
           const updated: Prospect = {
             ...target,
-            instagramHandle: cleanHandle,
-            facebookHandle: cleanFbHandle,
+            youtubeChannelUrl: ytChannelUrl,
+            youtubeHandle: ytHandle,
             emailSubject: draft.subject,
             emailBody: draft.body,
-            instagramMessage: nextIgMsg,
-            instagramStatus: nextIgStatus,
-            facebookMessage: nextFbMsg,
-            facebookStatus: nextFbStatus,
+            youtubeComment: nextYtComment,
+            youtubeStatus: nextYtStatus,
             status: target.status === 'discovered' ? 'drafted' : target.status,
           };
           await handleSaveProspectDraft(updated);
@@ -916,7 +891,7 @@ export default function App() {
 
   const requestFindEmail = async (
     prospect: Prospect
-  ): Promise<{ email: string; instagramHandle: string; foundOnUrl: string }> => {
+  ): Promise<{ email: string; foundOnUrl: string }> => {
     const res = await fetch('/api/agent/find-email', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -925,12 +900,10 @@ export default function App() {
         contactName: prospect.contactName,
         website: prospect.website,
         sourceUrl: prospect.sourceUrl,
-        instagramHandle: prospect.instagramHandle,
       }),
     });
     const data = (await res.json()) as {
       email?: string;
-      instagramHandle?: string;
       foundOnUrl?: string;
       message?: string;
     };
@@ -939,7 +912,6 @@ export default function App() {
     }
     return {
       email: data.email && isValidEmail(data.email) ? data.email.toLowerCase() : '',
-      instagramHandle: normalizeInstagramHandle(data.instagramHandle ?? ''),
       foundOnUrl: data.foundOnUrl ?? '',
     };
   };
@@ -950,28 +922,24 @@ export default function App() {
     try {
       const result = await requestFindEmail(prospect);
       const nextEmail = result.email || prospect.email;
-      const nextIg = result.instagramHandle || normalizeInstagramHandle(prospect.instagramHandle);
-      if (nextEmail !== prospect.email || nextIg !== prospect.instagramHandle) {
+      if (nextEmail !== prospect.email) {
+        const nextStatus =
+          prospect.status === 'discovered' &&
+          isValidEmail(nextEmail) &&
+          prospect.emailSubject.trim() &&
+          prospect.emailBody.trim()
+            ? 'drafted'
+            : prospect.status;
         const updated: Prospect = {
           ...prospect,
           email: nextEmail,
-          instagramHandle: nextIg,
-          instagramStatus:
-            prospect.instagramStatus === 'sent'
-              ? 'sent'
-              : nextIg && prospect.instagramMessage
-              ? 'drafted'
-              : prospect.instagramStatus,
+          status: nextStatus,
         };
         await handleSaveProspectDraft(updated);
       }
 
       if (result.email) {
         setGlobalNotice(`Found email ${result.email} for ${prospect.companyName}.`);
-      } else if (result.instagramHandle && !prospect.instagramHandle) {
-        setGlobalNotice(
-          `No public email found for ${prospect.companyName}, but found Instagram @${result.instagramHandle}.`
-        );
       } else {
         setGlobalNotice(
           `No public email was listed on ${prospect.companyName}'s channel, website, or web results.`
@@ -1000,21 +968,22 @@ export default function App() {
       for (const target of targets) {
         try {
           const result = await requestFindEmail(target);
-          const nextIg = result.instagramHandle || normalizeInstagramHandle(target.instagramHandle);
-          if (result.email || nextIg !== target.instagramHandle) {
+          if (result.email) {
+            const nextEmail = result.email;
+            const nextStatus =
+              target.status === 'discovered' &&
+              isValidEmail(nextEmail) &&
+              target.emailSubject.trim() &&
+              target.emailBody.trim()
+                ? 'drafted'
+                : target.status;
             const updated: Prospect = {
               ...target,
-              email: result.email || target.email,
-              instagramHandle: nextIg,
-              instagramStatus:
-                target.instagramStatus === 'sent'
-                  ? 'sent'
-                  : nextIg && target.instagramMessage
-                  ? 'drafted'
-                  : target.instagramStatus,
+              email: nextEmail,
+              status: nextStatus,
             };
             await handleSaveProspectDraft(updated);
-            if (result.email) foundCount += 1;
+            foundCount += 1;
           }
         } catch (err) {
           failCount += 1;
@@ -1043,7 +1012,7 @@ export default function App() {
       overrideAudience?: string;
       overrideProvider?: SearchProvider;
       emailOnly?: boolean;
-      includeFacebook?: boolean;
+      includeYouTube?: boolean;
       skipCampaignSave?: boolean;
     }
   ): Promise<{ prospects: Prospect[]; error?: string }> => {
@@ -1052,8 +1021,11 @@ export default function App() {
 
     const effectiveProvider = options?.overrideProvider ?? campaignToRun.searchProvider;
     const emailOnly = Boolean(options?.emailOnly || effectiveProvider === 'web_only');
-    const includeFacebook = Boolean(options?.includeFacebook);
-    const allowFb = !emailOnly || includeFacebook;
+    const includeYouTube =
+      options?.includeYouTube !== undefined
+        ? options.includeYouTube
+        : effectiveProvider === 'all' || effectiveProvider === 'youtube';
+    const allowYt = !emailOnly || includeYouTube;
 
     const campaignToPersist: Campaign = {
       ...campaignToRun,
@@ -1065,20 +1037,18 @@ export default function App() {
     setDiscoverySources([]);
     setIsDiscovering(true);
     setDiscoveryProgress(
-      effectiveProvider === 'web_only' && includeFacebook
-        ? `Searching web engines & Facebook Pages for "${effectiveTarget}"...`
+      effectiveProvider === 'web_only' && includeYouTube
+        ? `Searching web engines & YouTube channels for "${effectiveTarget}"...`
         : effectiveProvider === 'web_only'
         ? `Searching web engines (Exa, Firecrawl, Tavily & Gemini) for "${effectiveTarget}"...`
         : effectiveProvider === 'all'
-        ? `Searching YouTube, Instagram, Facebook & web engines for "${effectiveTarget}"...`
+        ? `Searching YouTube & web engines for "${effectiveTarget}"...`
         : effectiveProvider === 'exa'
         ? 'Searching the web via Exa...'
         : effectiveProvider === 'firecrawl'
         ? 'Searching & scraping the web via Firecrawl...'
         : effectiveProvider === 'youtube'
         ? 'Searching YouTube for channels & contact details...'
-        : effectiveProvider === 'instagram'
-        ? 'Searching Instagram for creators, @handles & collab emails...'
         : effectiveProvider === 'both'
         ? 'Searching the web via Tavily + Gemini Web Search...'
         : effectiveProvider === 'tavily'
@@ -1100,7 +1070,10 @@ export default function App() {
           senderName: campaignToPersist.senderName,
           includeDrafts: campaignToPersist.autoDraft,
           emailOnly,
-          includeFacebook,
+          includeYouTube,
+          prioritizeFrequentCreators: prioritizeFrequentCreatorsRef.current,
+          youtubeCommentStyle:
+            campaignToPersist.youtubeCommentStyle || DEFAULT_YOUTUBE_COMMENT_STYLE,
           searchProvider: effectiveProvider,
           maxLeads: effectiveProvider === 'all' ? 12 : effectiveProvider === 'web_only' ? 10 : 6,
         }),
@@ -1116,7 +1089,7 @@ export default function App() {
           geminiSearchUsed?: boolean;
           geminiUrlContextUsed?: boolean;
           tavilyUsed?: boolean;
-          facebookUsed?: boolean;
+          youtubeUsed?: boolean;
           activeChannels?: string[];
           sources?: DiscoverySource[];
         };
@@ -1141,20 +1114,24 @@ export default function App() {
 
       for (let i = 0; i < uniqueLeads.length; i += 1) {
         const lead = uniqueLeads[i];
-        const igHandle = emailOnly ? '' : normalizeInstagramHandle(lead.instagramHandle ?? '');
-        const fbHandle = allowFb
-          ? normalizeFacebookHandle(lead.facebookHandle || lead.website || lead.sourceUrl)
+        const ytChannelUrl = allowYt
+          ? normalizeYouTubeChannelUrl(
+              lead.youtubeChannelUrl || lead.youtubeHandle || lead.website || lead.sourceUrl
+            )
           : '';
+        const ytHandle = ytChannelUrl ? extractYouTubeHandle(ytChannelUrl) : '';
         let emailSubject = lead.emailSubject?.trim() ?? '';
         let emailBody = lead.emailBody?.trim() ?? '';
-        let instagramMessage = emailOnly ? '' : lead.instagramMessage?.trim() ?? '';
-        let facebookMessage = allowFb ? lead.facebookMessage?.trim() ?? '' : '';
+        let youtubeComment = allowYt ? lead.youtubeComment?.trim() ?? '' : '';
+        if (hasUnresolvedTemplateTokens(youtubeComment) || youtubeComment.length < 5) {
+          youtubeComment = '';
+        }
         let status: Prospect['status'] =
           emailSubject && emailBody ? 'drafted' : 'discovered';
 
         if (
           campaignToPersist.autoDraft &&
-          (!emailSubject || !emailBody || (allowFb && fbHandle && !facebookMessage))
+          (!emailSubject || !emailBody || (allowYt && ytChannelUrl && !youtubeComment))
         ) {
           setDiscoveryProgress(
             `Found ${uniqueLeads.length} prospects · Drafting outreach ${i + 1} of ${uniqueLeads.length}...`
@@ -1166,15 +1143,17 @@ export default function App() {
                 ownerId,
                 campaignId: campaignToPersist.id,
                 ...lead,
-                instagramHandle: igHandle,
+                instagramHandle: '',
                 instagramMessage: '',
                 instagramStatus: 'none',
                 instagramSentAtIso: '',
-                facebookHandle: fbHandle,
-                facebookMessage: '',
-                facebookStatus: 'none',
-                facebookSentAtIso: '',
-                facebookPsid: '',
+                youtubeChannelUrl: ytChannelUrl,
+                youtubeHandle: ytHandle,
+                youtubeComment: '',
+                youtubeStatus: 'none',
+                youtubeCommentedAtIso: '',
+                youtubeVideoId: '',
+                youtubeCommentId: '',
                 status: 'discovered',
                 emailSubject: '',
                 emailBody: '',
@@ -1185,22 +1164,26 @@ export default function App() {
               },
               campaignToPersist,
               emailOnly,
-              includeFacebook
+              allowYt
             );
             emailSubject = emailSubject || draft.subject;
             emailBody = emailBody || draft.body;
-            instagramMessage = emailOnly ? '' : instagramMessage || draft.instagramMessage;
-            facebookMessage = allowFb ? facebookMessage || draft.facebookMessage : '';
+            const candidateYt = allowYt ? youtubeComment || draft.youtubeComment.trim() : '';
+            youtubeComment =
+              candidateYt.length >= 5 && !hasUnresolvedTemplateTokens(candidateYt)
+                ? candidateYt
+                : '';
             status = emailSubject && emailBody ? 'drafted' : 'discovered';
           } catch {
             // Keep prospect even if draft fails
           }
         }
 
-        const instagramStatus: Prospect['instagramStatus'] =
-          !emailOnly && igHandle && instagramMessage ? 'drafted' : 'none';
-        const facebookStatus: NonNullable<Prospect['facebookStatus']> =
-          allowFb && fbHandle && facebookMessage ? 'drafted' : 'none';
+        const igHandle = '';
+        const instagramMessage = '';
+        const instagramStatus: Prospect['instagramStatus'] = 'none';
+        const youtubeStatus: NonNullable<Prospect['youtubeStatus']> =
+          allowYt && ytChannelUrl && youtubeComment ? 'drafted' : 'none';
 
         const prospect: Prospect = {
           id: makeId('lead'),
@@ -1226,11 +1209,13 @@ export default function App() {
           instagramMessage,
           instagramStatus,
           instagramSentAtIso: '',
-          facebookHandle: fbHandle,
-          facebookMessage,
-          facebookStatus,
-          facebookSentAtIso: '',
-          facebookPsid: '',
+          youtubeChannelUrl: ytChannelUrl,
+          youtubeHandle: ytHandle,
+          youtubeComment,
+          youtubeStatus,
+          youtubeCommentedAtIso: '',
+          youtubeVideoId: allowYt ? extractYouTubeVideoId(lead.youtubeVideoId ?? '') : '',
+          youtubeCommentId: '',
         };
 
         if (currentUser) {
@@ -1246,16 +1231,14 @@ export default function App() {
       setDiscoveryProgress(
         data.searchMeta?.provider === 'web_only'
           ? data.searchMeta.activeChannels && data.searchMeta.activeChannels.length > 0
-            ? `${countLabel} via ${includeFacebook ? 'Web + FB Search' : 'Web Search'} (${data.searchMeta.activeChannels.join(', ')}).`
-            : `${countLabel} via ${includeFacebook ? 'Web + FB Search' : 'Web Search'}.`
+            ? `${countLabel} via ${includeYouTube ? 'Web + YouTube Search' : 'Web Search'} (${data.searchMeta.activeChannels.join(', ')}).`
+            : `${countLabel} via ${includeYouTube ? 'Web + YouTube Search' : 'Web Search'}.`
           : data.searchMeta?.provider === 'all'
           ? data.searchMeta.activeChannels && data.searchMeta.activeChannels.length > 0
             ? `${countLabel} across ${data.searchMeta.activeChannels.join(', ')}.`
             : `${countLabel} across all discovery channels.`
           : data.searchMeta?.provider === 'youtube'
           ? `${countLabel} from YouTube channels.`
-          : data.searchMeta?.provider === 'instagram'
-          ? `${countLabel} from Instagram influencer discovery.`
           : data.searchMeta?.fallbackFrom === 'gemini_search'
           ? `${countLabel} via Tavily Web Search (Gemini Search quota reached).`
           : data.searchMeta?.provider === 'both'
@@ -1281,7 +1264,36 @@ export default function App() {
 
   const handleRunDiscovery = async () => {
     if (isDiscovering) return;
-    await runDiscoveryCore(activeCampaign, campaignProspects, user);
+    const { prospects: addedProspects } = await runDiscoveryCore(
+      activeCampaign,
+      campaignProspects,
+      user
+    );
+    if (!autoPostYouTubeAfterDiscovery || addedProspects.length === 0) return;
+
+    const ytLeads = addedProspects.filter((p) => Boolean(extractYouTubeChannelFromProspect(p)));
+    if (ytLeads.length === 0) return;
+
+    const result = await runScheduledYouTubeBatch(
+      activeCampaign,
+      addedProspects,
+      user,
+      gmailToken,
+      { force: true, interactive: false, skipCampaignTimestampUpdate: true }
+    );
+    if (result.commentedCount > 0) {
+      setGlobalNotice(
+        `Automatically posted ${result.commentedCount} custom YouTube ${
+          result.commentedCount === 1 ? 'comment' : 'comments'
+        } on newly discovered channels.`
+      );
+    } else if (!gmailToken) {
+      setGlobalNotice(
+        `Found ${ytLeads.length} YouTube ${
+          ytLeads.length === 1 ? 'channel' : 'channels'
+        } with custom comments ready — click Sign in with Google to auto-post comments.`
+      );
+    }
   };
 
   // --- Gemini Keyword Research & Autopilot Scheduler ---
@@ -1307,6 +1319,7 @@ export default function App() {
           count: 8,
           webOnly,
           mixDiverse,
+          prioritizeFrequentCreators: prioritizeFrequentCreatorsRef.current,
         }),
       });
       const data = (await res.json()) as {
@@ -1418,7 +1431,8 @@ export default function App() {
     campaignInput: Campaign,
     existingProspectsForCamp: Prospect[],
     currentUser: User | null,
-    explicitKeyword?: string
+    explicitKeyword?: string,
+    includeYouTube = includeYouTubeInAutopilot
   ): Promise<{ campaign: Campaign; addedProspects: Prospect[] }> => {
     let camp = withNormalizedAutopilot(campaignInput);
     let cfg = normalizeAutopilotConfig(camp);
@@ -1436,7 +1450,7 @@ export default function App() {
       );
     } else {
       if (remainingQueue.length === 0 && geminiConfigured) {
-        setAutopilotStatusText('Researching fresh web keywords with Gemini...');
+        setAutopilotStatusText('Researching fresh web & creator keywords with Gemini...');
         try {
           const researched = await researchKeywordsForCampaign('', camp, currentUser, true, true);
           remainingQueue = researched.queue;
@@ -1471,7 +1485,11 @@ export default function App() {
     };
 
     await updateCampaignLocalAndCloud(updatedCampaign, currentUser);
-    setAutopilotStatusText(`Searching web & Facebook Pages for "${nextKeyword}"...`);
+    setAutopilotStatusText(
+      includeYouTube
+        ? `Searching web engines & YouTube channels for "${nextKeyword}"...`
+        : `Searching web engines for "${nextKeyword}"...`
+    );
 
     const { prospects: addedProspects, error: stepError } = await runDiscoveryCore(
       updatedCampaign,
@@ -1481,16 +1499,17 @@ export default function App() {
         overrideAudience: nextKeyword,
         overrideProvider: 'web_only',
         emailOnly: true,
-        includeFacebook: true,
+        includeYouTube,
         skipCampaignSave: true,
       }
     );
 
+    const labelPrefix = includeYouTube ? 'Web + YouTube search' : 'Web search';
     if (stepError) {
-      setAutopilotStatusText(`Web + FB search "${nextKeyword}" error: ${stepError}`);
+      setAutopilotStatusText(`${labelPrefix} "${nextKeyword}" error: ${stepError}`);
     } else {
       setAutopilotStatusText(
-        `Web + FB search "${nextKeyword}" added ${addedProspects.length} ${
+        `${labelPrefix} "${nextKeyword}" added ${addedProspects.length} ${
           addedProspects.length === 1 ? 'lead' : 'leads'
         }.`
       );
@@ -1503,8 +1522,9 @@ export default function App() {
     campaignInput: Campaign,
     campProspects: Prospect[],
     currentUser: User | null,
-    token: string | null
-  ): Promise<Campaign> => {
+    token: string | null,
+    options?: { skipCampaignTimestampUpdate?: boolean }
+  ): Promise<{ campaign: Campaign; sentCount: number; firstError: string }> => {
     const camp = withNormalizedAutopilot(campaignInput);
     const cfg = normalizeAutopilotConfig(camp);
     const candidates = selectScheduledEmailProspects(
@@ -1513,28 +1533,39 @@ export default function App() {
       cfg.emailsPerBatch
     );
     if (candidates.length === 0) {
-      return camp;
+      return { campaign: camp, sentCount: 0, firstError: '' };
     }
 
     const hint = currentUser?.email || gmailPrefsRef.current.emailHint || undefined;
-    let activeToken =
-      token && isGmailTokenFresh(getCachedGmailTokenExpiryMs())
+    const activeToken =
+      token && isGoogleTokenUsable(getCachedGmailTokenExpiryMs())
         ? token
         : await ensureFreshGmailToken({
             interactiveFallback: false,
             emailHint: hint,
           });
     if (!activeToken) {
+      const pauseMsg = `Email batch paused (${candidates.length} ready) — reconnect Google (Gmail & YouTube).`;
+      if (!options?.skipCampaignTimestampUpdate) {
+        setAutopilotStatusText(pauseMsg);
+      }
+      return { campaign: camp, sentCount: 0, firstError: pauseMsg };
+    }
+
+    let currentBearerToken: string = activeToken;
+
+    if (!options?.skipCampaignTimestampUpdate) {
       setAutopilotStatusText(
-        `Email batch paused (${candidates.length} ready) — reconnect Google & Gmail.`
+        `Sending ${candidates.length} scheduled ${
+          candidates.length === 1 ? 'email' : 'emails'
+        } all at once via Gmail...`
       );
-      return camp;
     }
 
     let sentCount = 0;
-    for (const target of candidates) {
-      setAutopilotStatusText(`Sending scheduled email to ${target.email}...`);
-      const postSend = (bearer: string) =>
+    let firstError = '';
+    const settled = await runWithConcurrency(candidates, 6, async (target) => {
+      const sendReq = (bearer: string) =>
         fetch('/api/gmail/send', {
           method: 'POST',
           headers: {
@@ -1549,8 +1580,8 @@ export default function App() {
           }),
         });
 
-      const res = await postSend(activeToken);
-      if (res.status === 401 || res.status === 403) {
+      const res = await sendReq(currentBearerToken);
+      if (res.status === 401) {
         clearCachedGmailToken();
       }
 
@@ -1561,12 +1592,11 @@ export default function App() {
       };
 
       if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
-          setAutopilotStatusText('Gmail session expired — reconnect Google to resume sending.');
-        } else {
-          setAutopilotStatusText(payload.message || `Email send failed for ${target.email}`);
-        }
-        break;
+        throw new Error(
+          res.status === 401
+            ? 'Google token expired — click Reconnect Google to resume sending.'
+            : payload.message || `Email send failed for ${target.email}`
+        );
       }
 
       const sentAtIso = new Date().toISOString();
@@ -1614,235 +1644,398 @@ export default function App() {
       }
 
       setLogs((prev) => [logEntry, ...prev]);
-      sentCount += 1;
+      return target.id;
+    });
+
+    for (const r of settled) {
+      if (r.status === 'fulfilled') {
+        sentCount += 1;
+      } else if (!firstError) {
+        firstError = r.reason instanceof Error ? r.reason.message : 'Email send failed.';
+      }
     }
 
     if (sentCount > 0) {
-      const updatedCamp: Campaign = {
-        ...camp,
-        lastEmailRunAtIso: new Date().toISOString(),
-      };
-      await updateCampaignLocalAndCloud(updatedCamp, currentUser);
-      setAutopilotStatusText(
-        `Dispatched ${sentCount} scheduled ${sentCount === 1 ? 'email' : 'emails'} via Gmail.`
-      );
-      return updatedCamp;
+      if (!options?.skipCampaignTimestampUpdate) {
+        const updatedCamp: Campaign = {
+          ...camp,
+          lastEmailRunAtIso: new Date().toISOString(),
+        };
+        await updateCampaignLocalAndCloud(updatedCamp, currentUser);
+        setAutopilotStatusText(
+          `Sent ${sentCount} scheduled ${sentCount === 1 ? 'email' : 'emails'} all at once via Gmail.`
+        );
+        return { campaign: updatedCamp, sentCount, firstError };
+      }
+      return { campaign: camp, sentCount, firstError };
     }
 
-    return camp;
+    if (firstError && !options?.skipCampaignTimestampUpdate) {
+      setAutopilotStatusText(firstError);
+    }
+    return { campaign: camp, sentCount: 0, firstError };
   };
 
-  const runScheduledFacebookBatch = async (
+  const postSingleYouTubeCommentCore = async (
+    target: Prospect,
+    campaignInput: Campaign,
+    currentUser: User | null,
+    bearerToken: string,
+    videoIdOverride?: string,
+    videoTitle?: string
+  ): Promise<Prospect> => {
+    const channelUrl = extractYouTubeChannelFromProspect(target);
+    const commentText = (target.youtubeComment ?? '').trim();
+    const hint = currentUser?.email || gmailPrefsRef.current.emailHint || undefined;
+    const postCommentReq = (bearer: string) =>
+      fetch('/api/youtube/comment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearer}`,
+        },
+        body: JSON.stringify({
+          channelUrl,
+          videoId: videoIdOverride || target.youtubeVideoId || '',
+          videoTitle: videoTitle || '',
+          commentText,
+        }),
+      });
+
+    const res = await postCommentReq(bearerToken);
+
+    const payload = (await res.json()) as {
+      error?: string;
+      message?: string;
+      nonSendable?: boolean;
+      commentId?: string;
+      videoId?: string;
+      videoTitle?: string;
+      commentedAtIso?: string;
+    };
+
+    if (!res.ok) {
+      if (res.status === 401 || payload.error === 'YOUTUBE_AUTH_REQUIRED') {
+        clearCachedGmailToken();
+      }
+      if (
+        payload.nonSendable ||
+        isNonSendableYouTubeReason(payload.error || payload.message || '')
+      ) {
+        void removeNonSendableYouTubeComments([target.id]);
+      }
+      throw new Error(
+        payload.message || `YouTube comment failed for ${target.companyName}`
+      );
+    }
+
+    const commentedAtIso = payload.commentedAtIso || new Date().toISOString();
+    const resolvedVid = payload.videoId || videoIdOverride || target.youtubeVideoId || '';
+    const commentId = payload.commentId || '';
+    const ytHandle = target.youtubeHandle || extractYouTubeHandle(channelUrl);
+
+    const updatedProspect: Prospect = {
+      ...target,
+      youtubeChannelUrl: channelUrl,
+      youtubeHandle: ytHandle,
+      youtubeVideoId: resolvedVid,
+      youtubeCommentId: commentId,
+      youtubeStatus: 'commented',
+      youtubeCommentedAtIso: commentedAtIso,
+    };
+
+    setProspects((prev) =>
+      prev.map((p) => (p.id === target.id ? updatedProspect : p))
+    );
+
+    const logEntry: OutreachLog = {
+      id: makeId('log'),
+      ownerId: currentUser?.uid ?? 'local_preview',
+      campaignId: campaignInput.id,
+      prospectId: target.id,
+      companyName: target.companyName,
+      recipientEmail: ytHandle || channelUrl,
+      subject: payload.videoTitle
+        ? `YouTube Comment (${payload.videoTitle})`
+        : resolvedVid
+        ? `YouTube Video (${resolvedVid})`
+        : 'YouTube Comment',
+      gmailMessageId: commentId,
+      gmailThreadId: resolvedVid,
+      eventType: 'yt_commented',
+      note: commentText.slice(0, 120),
+      createdAtIso: commentedAtIso,
+    };
+
+    if (currentUser) {
+      await markProspectYouTubeCommentedDoc({
+        campaignId: campaignInput.id,
+        prospectId: target.id,
+        youtubeCommentedAtIso: commentedAtIso,
+        youtubeVideoId: resolvedVid,
+        youtubeCommentId: commentId,
+        youtubeChannelUrl: channelUrl,
+        youtubeHandle: ytHandle,
+        youtubeComment: commentText,
+      });
+      await createOutreachLogDoc(logEntry);
+    }
+    setLogs((prev) => [logEntry, ...prev]);
+
+    return updatedProspect;
+  };
+
+  const runScheduledYouTubeBatch = async (
     campaignInput: Campaign,
     campProspects: Prospect[],
     currentUser: User | null,
-    fbConnected: boolean,
-    fbPageId: string
+    token: string | null,
+    options?: {
+      force?: boolean;
+      interactive?: boolean;
+      skipCampaignTimestampUpdate?: boolean;
+    }
   ): Promise<{
     campaign: Campaign;
-    sentCount: number;
-    coldQueueCount: number;
+    commentedCount: number;
+    firstError: string;
     prospects: Prospect[];
   }> => {
     const camp = withNormalizedAutopilot(campaignInput);
     const cfg = normalizeAutopilotConfig(camp);
-    let workingProspects = [...campProspects];
-    const allFbCandidates = selectScheduledFacebookProspects(
-      workingProspects,
+
+    const candidates = selectScheduledYouTubeProspects(
+      campProspects,
       camp.id,
-      AUTOPILOT_LIMITS.maxQueueSize,
-      false
+      options?.force ? AUTOPILOT_LIMITS.allAtOnceBatchSize : cfg.emailsPerBatch
     );
 
-    if (allFbCandidates.length === 0) {
-      return { campaign: camp, sentCount: 0, coldQueueCount: 0, prospects: workingProspects };
+    if (candidates.length === 0) {
+      return { campaign: camp, commentedCount: 0, firstError: '', prospects: campProspects };
     }
 
-    if (!fbConnected || !fbPageId) {
-      return {
-        campaign: camp,
-        sentCount: 0,
-        coldQueueCount: allFbCandidates.length,
-        prospects: workingProspects,
-      };
-    }
-
-    setIsSyncingAutopilotFb(true);
-    try {
-      try {
-        const convData = await fetchFacebookPageConversations(fbPageId);
-        setFacebookThreads(convData.threads);
-
-        if (convData.threads.length > 0) {
-          const matchedPsids = new Map<string, string>();
-          for (const candidate of workingProspects) {
-            if (
-              candidate.campaignId !== camp.id ||
-              candidate.status === 'archived' ||
-              candidate.facebookStatus === 'sent' ||
-              isValidPsid(candidate.facebookPsid ?? '')
-            ) {
-              continue;
-            }
-            const matched = matchFacebookThreadToProspect(candidate, convData.threads);
-            if (matched) {
-              matchedPsids.set(candidate.id, matched.psid);
-            }
-          }
-
-          if (matchedPsids.size > 0) {
-            const updatedList: Prospect[] = [];
-            for (const p of workingProspects) {
-              const newPsid = matchedPsids.get(p.id);
-              if (!newPsid) {
-                updatedList.push(p);
-                continue;
-              }
-              const nextP: Prospect = { ...p, facebookPsid: newPsid };
-              updatedList.push(nextP);
-              if (currentUser) {
-                await updateProspectDraftFields(nextP);
-              }
-            }
-            workingProspects = updatedList;
-            setProspects((prev) =>
-              prev.map((p) => {
-                const newPsid = matchedPsids.get(p.id);
-                return newPsid ? { ...p, facebookPsid: newPsid } : p;
-              })
-            );
-          }
-        }
-      } catch (syncErr) {
-        setAutopilotStatusText(
-          syncErr instanceof Error
-            ? `Facebook Inbox sync warning: ${syncErr.message}`
-            : 'Facebook Inbox sync failed.'
-        );
-      }
-
-      const apiCandidates = selectScheduledFacebookProspects(
-        workingProspects,
-        camp.id,
-        cfg.emailsPerBatch,
-        true
-      );
-      let sentCount = 0;
-
-      for (const target of apiCandidates) {
-        const psid = (target.facebookPsid ?? '').replace(/\D/g, '');
-        const msg = (target.facebookMessage ?? '').trim();
-        if (!isValidPsid(psid) || !msg) continue;
-
-        setAutopilotStatusText(`Sending scheduled Facebook Messenger DM to ${target.companyName}...`);
-        try {
-          const sent = await sendFacebookPageMessage({
-            pageId: fbPageId,
-            psid,
-            message: msg,
+    const hint = currentUser?.email || gmailPrefsRef.current.emailHint || undefined;
+    const activeToken =
+      token && isGoogleTokenUsable(getCachedGmailTokenExpiryMs())
+        ? token
+        : await ensureFreshGmailToken({
+            interactiveFallback: Boolean(options?.interactive),
+            emailHint: hint,
           });
-          const sentAtIso = new Date().toISOString();
 
-          workingProspects = workingProspects.map((p) =>
-            p.id === target.id
-              ? { ...p, facebookPsid: psid, facebookStatus: 'sent', facebookSentAtIso: sentAtIso }
-              : p
-          );
-          setProspects((prev) =>
-            prev.map((p) =>
-              p.id === target.id
-                ? { ...p, facebookPsid: psid, facebookStatus: 'sent', facebookSentAtIso: sentAtIso }
-                : p
-            )
-          );
-
-          const logEntry: OutreachLog = {
-            id: makeId('log'),
-            ownerId: currentUser?.uid ?? 'local_preview',
-            campaignId: camp.id,
-            prospectId: target.id,
-            companyName: target.companyName,
-            recipientEmail: `PSID ${psid}`,
-            subject: `Facebook Page (${sent.pageName})`,
-            gmailMessageId: sent.messageId,
-            gmailThreadId: '',
-            eventType: 'fb_sent',
-            note: 'Scheduled Autopilot Facebook dispatch',
-            createdAtIso: sentAtIso,
-          };
-
-          if (currentUser) {
-            await markProspectFacebookSentDoc({
-              campaignId: camp.id,
-              prospectId: target.id,
-              facebookSentAtIso: sentAtIso,
-              facebookPsid: psid,
-            });
-            await createOutreachLogDoc(logEntry);
-          }
-          setLogs((prev) => [logEntry, ...prev]);
-          sentCount += 1;
-        } catch (sendErr) {
-          setAutopilotStatusText(
-            sendErr instanceof Error
-              ? `Facebook DM failed for ${target.companyName}: ${sendErr.message}`
-              : `Facebook DM failed for ${target.companyName}`
-          );
-          break;
-        }
+    if (!activeToken) {
+      const pauseMsg = `YouTube commenting paused (${candidates.length} ready) — connect Google (Gmail & YouTube).`;
+      if (!options?.skipCampaignTimestampUpdate) {
+        setAutopilotStatusText(pauseMsg);
       }
+      return { campaign: camp, commentedCount: 0, firstError: pauseMsg, prospects: campProspects };
+    }
 
-      const remainingCold = selectScheduledFacebookProspects(
-        workingProspects,
-        camp.id,
-        AUTOPILOT_LIMITS.maxQueueSize,
-        false
-      ).filter((p) => !isValidPsid(p.facebookPsid ?? '')).length;
+    let commentedCount = 0;
+    let firstError = '';
+    const updatedMap = new Map<string, Prospect>();
 
-      let updatedCamp = camp;
-      if (sentCount > 0) {
+    if (!options?.skipCampaignTimestampUpdate) {
+      setAutopilotStatusText(
+        `Posting custom YouTube comments on ${candidates.length} ${
+          candidates.length === 1 ? 'channel' : 'channels'
+        } automatically...`
+      );
+    }
+
+    const settled = await runWithConcurrency(candidates, 4, async (target) => {
+      setPostingYouTubeId(target.id);
+      try {
+        const updated = await postSingleYouTubeCommentCore(
+          target,
+          camp,
+          currentUser,
+          activeToken
+        );
+        return updated;
+      } finally {
+        setPostingYouTubeId((prev) => (prev === target.id ? null : prev));
+      }
+    });
+
+    for (const r of settled) {
+      if (r.status === 'fulfilled') {
+        commentedCount += 1;
+        updatedMap.set(r.value.id, r.value);
+      } else if (!firstError) {
+        firstError = r.reason instanceof Error ? r.reason.message : 'YouTube comment failed.';
+      }
+    }
+
+    const updatedList =
+      updatedMap.size > 0
+        ? campProspects.map((p) => updatedMap.get(p.id) ?? p)
+        : campProspects;
+
+    let updatedCamp = camp;
+    if (commentedCount > 0) {
+      if (!options?.skipCampaignTimestampUpdate) {
         updatedCamp = {
           ...camp,
           lastEmailRunAtIso: new Date().toISOString(),
         };
         await updateCampaignLocalAndCloud(updatedCamp, currentUser);
+        setAutopilotStatusText(
+          `Posted ${commentedCount} custom YouTube ${
+            commentedCount === 1 ? 'comment' : 'comments'
+          } automatically.`
+        );
       }
-
-      if (sentCount > 0 || remainingCold > 0) {
-        const parts: string[] = [];
-        if (sentCount > 0) {
-          parts.push(`Sent ${sentCount} Facebook Page API ${sentCount === 1 ? 'DM' : 'DMs'}`);
-        }
-        if (remainingCold > 0) {
-          parts.push(`${remainingCold} cold m.me ${remainingCold === 1 ? 'lead' : 'leads'} queued below`);
-        }
-        setAutopilotStatusText(parts.join(' · ') + '.');
-      }
-
-      return {
-        campaign: updatedCamp,
-        sentCount,
-        coldQueueCount: remainingCold,
-        prospects: workingProspects,
-      };
-    } finally {
-      setIsSyncingAutopilotFb(false);
+    } else if (firstError && !options?.skipCampaignTimestampUpdate) {
+      setAutopilotStatusText(firstError);
     }
+
+    return {
+      campaign: updatedCamp,
+      commentedCount,
+      firstError,
+      prospects: updatedList,
+    };
   };
 
-  const handleSyncAndSendAutopilotFacebook = async () => {
-    const activeFbPageId = selectedFacebookPageId || facebookPages[0]?.id || '';
-    if (!facebookConnected || !activeFbPageId) {
-      setGlobalNotice('Connect a Facebook Page with messaging permissions first.');
-      return;
-    }
-    await runScheduledFacebookBatch(
-      activeCampaign,
-      campaignProspects,
-      user,
-      facebookConnected,
-      activeFbPageId
+  const runScheduledDispatchAllAtOnce = async (params: {
+    campaign: Campaign;
+    prospects: Prospect[];
+    currentUser: User | null;
+    token: string | null;
+    includeYouTubeComments: boolean;
+    interactive?: boolean;
+  }): Promise<{
+    campaign: Campaign;
+    sentCount: number;
+    commentedCount: number;
+    firstError: string;
+  }> => {
+    const camp = withNormalizedAutopilot(params.campaign);
+    const cfg = normalizeAutopilotConfig(camp);
+    const emailCandidates = selectScheduledEmailProspects(
+      params.prospects,
+      camp.id,
+      cfg.emailsPerBatch
     );
+    const ytCandidates = params.includeYouTubeComments
+      ? selectScheduledYouTubeProspects(
+          params.prospects,
+          camp.id,
+          cfg.emailsPerBatch >= 100 ? AUTOPILOT_LIMITS.allAtOnceBatchSize : cfg.emailsPerBatch
+        )
+      : [];
+
+    if (emailCandidates.length === 0 && ytCandidates.length === 0) {
+      return { campaign: camp, sentCount: 0, commentedCount: 0, firstError: '' };
+    }
+
+    const hint = params.currentUser?.email || gmailPrefsRef.current.emailHint || undefined;
+    const resolvedToken =
+      params.token && isGoogleTokenUsable(getCachedGmailTokenExpiryMs())
+        ? params.token
+        : await ensureFreshGmailToken({
+            interactiveFallback: Boolean(params.interactive),
+            emailHint: hint,
+          });
+
+    if (!resolvedToken) {
+      const pausedMsg = `Outreach batch paused (${emailCandidates.length} email · ${ytCandidates.length} YT ready) — reconnect Google (Gmail & YouTube).`;
+      setAutopilotStatusText(pausedMsg);
+      return { campaign: camp, sentCount: 0, commentedCount: 0, firstError: pausedMsg };
+    }
+
+    setAutopilotStatusText(
+      `Dispatching ${emailCandidates.length} ${
+        emailCandidates.length === 1 ? 'email' : 'emails'
+      }${
+        ytCandidates.length > 0
+          ? ` & ${ytCandidates.length} YouTube ${
+              ytCandidates.length === 1 ? 'comment' : 'comments'
+            }`
+          : ''
+      } automatically...`
+    );
+
+    const [emailResult, ytResult] = await Promise.all([
+      runScheduledEmailBatch(camp, params.prospects, params.currentUser, resolvedToken, {
+        skipCampaignTimestampUpdate: true,
+      }),
+      ytCandidates.length > 0
+        ? runScheduledYouTubeBatch(camp, params.prospects, params.currentUser, resolvedToken, {
+            force: cfg.emailsPerBatch >= 100,
+            interactive: Boolean(params.interactive),
+            skipCampaignTimestampUpdate: true,
+          })
+        : Promise.resolve({
+            campaign: camp,
+            commentedCount: 0,
+            firstError: '',
+            prospects: params.prospects,
+          }),
+    ]);
+
+    const sentCount = emailResult.sentCount;
+    const commentedCount = ytResult.commentedCount;
+    const firstError = emailResult.firstError || ytResult.firstError;
+
+    let updatedCamp = camp;
+    if (sentCount > 0 || commentedCount > 0) {
+      updatedCamp = {
+        ...camp,
+        lastEmailRunAtIso: new Date().toISOString(),
+      };
+      await updateCampaignLocalAndCloud(updatedCamp, params.currentUser);
+    }
+
+    const summary = formatCombinedDispatchStatus({
+      sentCount,
+      commentedCount,
+      firstError,
+    });
+    if (summary) {
+      setAutopilotStatusText(summary);
+    }
+
+    return {
+      campaign: updatedCamp,
+      sentCount,
+      commentedCount,
+      firstError,
+    };
+  };
+
+  const handleRunYouTubeBatchNow = async () => {
+    setIsPostingYouTubeBatch(true);
+    setGlobalNotice('');
+    try {
+      const result = await runScheduledYouTubeBatch(
+        activeCampaign,
+        campaignProspects,
+        user,
+        gmailToken,
+        { force: true, interactive: true, skipCampaignTimestampUpdate: true }
+      );
+      if (result.commentedCount > 0) {
+        setGlobalNotice(
+          `Posted ${result.commentedCount} custom YouTube ${
+            result.commentedCount === 1 ? 'comment' : 'comments'
+          } all at once.`
+        );
+      } else if (readyYouTubeProspects.length > 0) {
+        setGlobalNotice(
+          result.firstError ||
+            autopilotStatusText ||
+            'Reconnect Google (Gmail & YouTube) or enable YouTube Data API v3 to post comments.'
+        );
+      }
+    } catch (err) {
+      setGlobalNotice(
+        err instanceof Error ? err.message : 'Unable to post YouTube comment batch.'
+      );
+    } finally {
+      setIsPostingYouTubeBatch(false);
+    }
   };
 
   const handleExecuteKeywordNow = async (keyword: string) => {
@@ -1850,7 +2043,22 @@ export default function App() {
     autopilotBusyRef.current = true;
     setIsRunningAutopilotCycle(true);
     try {
-      await runKeywordStep(activeCampaign, campaignProspects, user, keyword);
+      const { campaign: afterKeywordCamp, addedProspects } = await runKeywordStep(
+        activeCampaign,
+        campaignProspects,
+        user,
+        keyword,
+        includeYouTubeInAutopilot
+      );
+      if (autoPostYouTubeOnTick && addedProspects.length > 0) {
+        await runScheduledYouTubeBatch(
+          afterKeywordCamp,
+          addedProspects,
+          user,
+          gmailToken,
+          { force: true, interactive: false, skipCampaignTimestampUpdate: true }
+        );
+      }
     } finally {
       autopilotBusyRef.current = false;
       setIsRunningAutopilotCycle(false);
@@ -1865,23 +2073,19 @@ export default function App() {
       const { campaign: afterKeywordCamp, addedProspects } = await runKeywordStep(
         activeCampaign,
         campaignProspects,
-        user
+        user,
+        undefined,
+        includeYouTubeInAutopilot
       );
       const mergedCampProspects = [...addedProspects, ...campaignProspects];
-      const afterEmailCamp = await runScheduledEmailBatch(
-        afterKeywordCamp,
-        mergedCampProspects,
-        user,
-        gmailToken
-      );
-      const activeFbPageId = selectedFacebookPageId || facebookPages[0]?.id || '';
-      await runScheduledFacebookBatch(
-        afterEmailCamp,
-        mergedCampProspects,
-        user,
-        facebookConnected,
-        activeFbPageId
-      );
+      await runScheduledDispatchAllAtOnce({
+        campaign: afterKeywordCamp,
+        prospects: mergedCampProspects,
+        currentUser: user,
+        token: gmailToken,
+        includeYouTubeComments: autoPostYouTubeOnTick,
+        interactive: true,
+      });
     } catch (err) {
       setAutopilotStatusText(err instanceof Error ? err.message : 'Autopilot cycle error.');
     } finally {
@@ -1895,6 +2099,7 @@ export default function App() {
     emailIntervalMinutes: number;
     emailsPerBatch: number;
     autoDraft: boolean;
+    youtubeCommentStyle: string;
   }) => {
     await updateCampaignLocalAndCloud({
       ...activeCampaign,
@@ -1926,14 +2131,16 @@ export default function App() {
     contactRole: string;
     email: string;
     instagramHandle: string;
-    facebookHandle: string;
+    youtubeChannelUrl: string;
     website: string;
     location: string;
     fitReason: string;
   }) => {
     const ownerId = user?.uid ?? 'local_preview';
-    const cleanFbHandle =
-      normalizeFacebookHandle(input.facebookHandle) || normalizeFacebookHandle(input.website);
+    const cleanYtUrl =
+      normalizeYouTubeChannelUrl(input.youtubeChannelUrl) ||
+      normalizeYouTubeChannelUrl(input.website);
+    const cleanYtHandle = extractYouTubeHandle(cleanYtUrl || input.youtubeChannelUrl);
     const newProspect: Prospect = {
       id: makeId('lead'),
       ownerId,
@@ -1945,8 +2152,8 @@ export default function App() {
       website: input.website,
       location: input.location,
       fitReason: input.fitReason || 'Manually added lead',
-      sourceUrl: input.website,
-      sourceEngine: cleanFbHandle && !input.website ? 'facebook' : 'sample',
+      sourceUrl: input.website || cleanYtUrl,
+      sourceEngine: cleanYtUrl && !input.website ? 'youtube' : 'sample',
       status: 'discovered',
       emailSubject: '',
       emailBody: '',
@@ -1954,15 +2161,17 @@ export default function App() {
       gmailThreadId: '',
       sentAtIso: '',
       replySnippet: '',
-      instagramHandle: normalizeInstagramHandle(input.instagramHandle),
+      instagramHandle: '',
       instagramMessage: '',
       instagramStatus: 'none',
       instagramSentAtIso: '',
-      facebookHandle: cleanFbHandle,
-      facebookMessage: '',
-      facebookStatus: 'none',
-      facebookSentAtIso: '',
-      facebookPsid: '',
+      youtubeChannelUrl: cleanYtUrl,
+      youtubeHandle: cleanYtHandle,
+      youtubeComment: '',
+      youtubeStatus: 'none',
+      youtubeCommentedAtIso: '',
+      youtubeVideoId: '',
+      youtubeCommentId: '',
     };
 
     if (user) {
@@ -1983,7 +2192,9 @@ export default function App() {
         contactRole: p.contactRole,
         email: p.email,
         instagramHandle: p.instagramHandle,
-        facebookHandle: p.facebookHandle ?? '',
+        youtubeChannelUrl: p.youtubeChannelUrl ?? '',
+        youtubeHandle: p.youtubeHandle ?? '',
+        youtubeComment: p.youtubeComment ?? '',
         website: p.website,
         location: p.location,
         fitReason: p.fitReason,
@@ -2023,11 +2234,13 @@ export default function App() {
         instagramMessage: template?.instagramMessage ?? '',
         instagramStatus: template?.instagramStatus ?? 'none',
         instagramSentAtIso: template?.instagramSentAtIso ?? '',
-        facebookHandle: template?.facebookHandle ?? u.facebookHandle ?? '',
-        facebookMessage: template?.facebookMessage ?? '',
-        facebookStatus: template?.facebookStatus ?? 'none',
-        facebookSentAtIso: template?.facebookSentAtIso ?? '',
-        facebookPsid: template?.facebookPsid ?? '',
+        youtubeChannelUrl: template?.youtubeChannelUrl ?? u.youtubeChannelUrl ?? '',
+        youtubeHandle: template?.youtubeHandle ?? u.youtubeHandle ?? '',
+        youtubeComment: template?.youtubeComment ?? u.youtubeComment ?? '',
+        youtubeStatus: template?.youtubeStatus ?? 'none',
+        youtubeCommentedAtIso: template?.youtubeCommentedAtIso ?? '',
+        youtubeVideoId: template?.youtubeVideoId ?? '',
+        youtubeCommentId: template?.youtubeCommentId ?? '',
       };
     });
 
@@ -2043,12 +2256,7 @@ export default function App() {
     setProspects((prev) => prev.filter((p) => p.id !== prospect.id));
     setSelectedIds((prev) => prev.filter((id) => id !== prospect.id));
     setPendingSendProspects((prev) => prev.filter((p) => p.id !== prospect.id));
-    setProspectEmbeddings((prev) => {
-      if (!(prospect.id in prev)) return prev;
-      const next = { ...prev };
-      delete next[prospect.id];
-      return next;
-    });
+    setPendingYouTubeCommentProspects((prev) => prev.filter((p) => p.id !== prospect.id));
     if (activeProspectId === prospect.id) {
       setActiveProspectId(null);
     }
@@ -2057,309 +2265,156 @@ export default function App() {
     }
   };
 
-  const handleConnectFacebook = async () => {
-    setIsConnectingFacebook(true);
+  const handleFindLatestYouTubeVideo = async (
+    prospect: Prospect
+  ): Promise<{ videoId: string; videoUrl: string; videoTitle: string } | null> => {
+    const channelUrl = extractYouTubeChannelFromProspect(prospect);
+    if (!channelUrl) {
+      setGlobalNotice('Add a YouTube channel URL or @handle first.');
+      return null;
+    }
+    setIsFindingYouTubeVideo(true);
     setGlobalNotice('');
     try {
-      if (!facebookConfigured) {
-        const latest = await fetchFacebookAuthStatus();
-        setFacebookConfigured(latest.configured);
-        if (!latest.configured) {
-          setGlobalNotice(
-            'Configure FACEBOOK_CLIENT_ID and FACEBOOK_CLIENT_SECRET in Settings > Secrets, and add this app /auth/callback URL to your Meta App Valid OAuth Redirect URIs.'
-          );
-          return;
-        }
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (gmailToken && isGmailTokenFresh(getCachedGmailTokenExpiryMs())) {
+        headers.Authorization = `Bearer ${gmailToken}`;
       }
-      const status = await connectFacebookOAuthPopup();
-      setFacebookConfigured(status.configured);
-      setFacebookConnected(status.connected);
-      setFacebookUserName(status.user?.name ?? '');
-      setFacebookPages(status.pages);
-      setFacebookPagesError(status.pagesError ?? '');
-      if (status.pages.length > 0) {
-        setSelectedFacebookPageId(status.pages[0].id);
-      }
-      setGlobalNotice(
-        status.pages.length > 0
-          ? `Connected Facebook (${status.user?.name ?? 'Account'}) with ${status.pages.length} Messenger ${
-              status.pages.length === 1 ? 'Page' : 'Pages'
-            }.`
-          : status.pagesError
-          ? `Connected Facebook (${status.user?.name ?? 'Account'}), but ${status.pagesError}`
-          : `Connected Facebook (${status.user?.name ?? 'Account'}). Grant Page access if you want to send via Page API.`
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Facebook connection failed.';
-      try {
-        const diag = await fetchFacebookOAuthDiagnostics();
-        setFacebookDiagnostics(diag);
-        if (diag.domainRegistered === false) {
-          setGlobalNotice(
-            `${msg} Meta App #${diag.appId} is missing "${diag.expectedDomain}" in App Domains (currently: ${
-              diag.metaAppDomains.join(', ') || 'empty'
-            }). Use the Meta App setup card in Autopilot to copy or sync it.`
-          );
-          return;
-        }
-      } catch {
-        // Ignore diagnostic fallback error
-      }
-      setGlobalNotice(msg);
-    } finally {
-      setIsConnectingFacebook(false);
-    }
-  };
-
-  const handleRefreshFacebookDiagnostics = async () => {
-    setIsCheckingFacebookDomain(true);
-    setFacebookDomainMessage('');
-    try {
-      const diag = await fetchFacebookOAuthDiagnostics();
-      setFacebookDiagnostics(diag);
-      if (diag.domainRegistered === true) {
-        setFacebookDomainMessage(
-          `Verified: Meta App #${diag.appId} includes ${diag.expectedDomain}. Make sure Valid OAuth Redirect URIs also includes ${diag.oauthCallbackUri}, then click Connect Facebook.`
-        );
-      } else if (diag.domainRegistered === false) {
-        setFacebookDomainMessage(
-          `Meta App #${diag.appId} still does not list ${diag.expectedDomain} in App Domains.`
-        );
-      }
-    } catch (err) {
-      setFacebookDomainMessage(
-        err instanceof Error ? err.message : 'Unable to check Meta App settings.'
-      );
-    } finally {
-      setIsCheckingFacebookDomain(false);
-    }
-  };
-
-  const handleSyncFacebookDomain = async () => {
-    setIsSyncingFacebookDomain(true);
-    setFacebookDomainMessage('');
-    try {
-      const result = await syncFacebookAppDomain();
-      const refreshed = await fetchFacebookOAuthDiagnostics().catch(() => null);
-      if (refreshed) {
-        setFacebookDiagnostics(refreshed);
-      }
-      setFacebookDomainMessage(
-        `Synced ${result.metaAppDomains.join(', ')} to Meta App Domains! Now verify Valid OAuth Redirect URIs includes ${
-          refreshed?.oauthCallbackUri || facebookDiagnostics?.oauthCallbackUri || '/auth/callback'
-        } and click Connect Facebook.`
-      );
-    } catch (err) {
-      setFacebookDomainMessage(
-        err instanceof Error ? err.message : 'Unable to sync App Domain via Meta API.'
-      );
-    } finally {
-      setIsSyncingFacebookDomain(false);
-    }
-  };
-
-  const handleDisconnectFacebook = async () => {
-    setGlobalNotice('');
-    try {
-      await disconnectFacebookOAuth();
-      setFacebookConnected(false);
-      setFacebookUserName('');
-      setFacebookPages([]);
-      setFacebookPagesError('');
-      setSelectedFacebookPageId('');
-      setFacebookThreads([]);
-      setGlobalNotice('Disconnected Facebook account.');
-    } catch (err) {
-      setGlobalNotice(err instanceof Error ? err.message : 'Failed to disconnect Facebook.');
-    }
-  };
-
-  const handleLoadFacebookThreads = async (pageId: string) => {
-    setIsLoadingFacebookThreads(true);
-    setGlobalNotice('');
-    try {
-      const data = await fetchFacebookPageConversations(pageId);
-      setFacebookThreads(data.threads);
-      if (data.threads.length === 0) {
-        setGlobalNotice(
-          `No recent Messenger conversations found on "${data.pageName}". Anyone who messages your Page appears here with a PSID.`
-        );
-      }
-    } catch (err) {
-      setGlobalNotice(
-        err instanceof Error ? err.message : 'Unable to load Facebook Page conversations.'
-      );
-    } finally {
-      setIsLoadingFacebookThreads(false);
-    }
-  };
-
-  const handleMarkFacebookSent = async (prospect: Prospect) => {
-    const cleanHandle = extractFacebookHandleFromProspect(prospect);
-    const cleanPsid = (prospect.facebookPsid ?? '').replace(/\D/g, '');
-    if (!cleanHandle && !isValidPsid(cleanPsid)) return;
-    const nowIso = new Date().toISOString();
-
-    setProspects((prev) =>
-      prev.map((p) =>
-        p.id === prospect.id
-          ? {
-              ...p,
-              facebookHandle: cleanHandle,
-              facebookPsid: cleanPsid,
-              facebookStatus: 'sent',
-              facebookSentAtIso: nowIso,
-            }
-          : p
-      )
-    );
-
-    const targetLabel = cleanHandle ? `fb/${cleanHandle}` : `PSID ${cleanPsid}`;
-    const logEntry: OutreachLog = {
-      id: makeId('log'),
-      ownerId: user?.uid ?? 'local_preview',
-      campaignId: activeCampaign.id,
-      prospectId: prospect.id,
-      companyName: prospect.companyName,
-      recipientEmail: targetLabel,
-      subject: 'Facebook Messenger',
-      gmailMessageId: '',
-      gmailThreadId: '',
-      eventType: 'fb_sent',
-      note: (prospect.facebookMessage ?? '').slice(0, 120) || `Sent Facebook DM to ${targetLabel}`,
-      createdAtIso: nowIso,
-    };
-
-    if (user) {
-      await markProspectFacebookSentDoc({
-        campaignId: activeCampaign.id,
-        prospectId: prospect.id,
-        facebookSentAtIso: nowIso,
-        facebookPsid: cleanPsid,
+      const res = await fetch('/api/youtube/latest-video', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ channelUrl }),
       });
-      await createOutreachLogDoc(logEntry);
-    }
-
-    setLogs((prev) => [logEntry, ...prev]);
-    setGlobalNotice(`Logged Facebook Messenger DM to ${targetLabel} for ${prospect.companyName}.`);
-  };
-
-  const handleSendFacebookApi = async (prospect: Prospect, pageId: string, psid: string) => {
-    const message = (prospect.facebookMessage ?? '').trim();
-    if (!message || !isValidPsid(psid) || !pageId) return;
-
-    setIsSendingFacebookApi(true);
-    setGlobalNotice('');
-    try {
-      const sent = await sendFacebookPageMessage({ pageId, psid, message });
-      const nowIso = new Date().toISOString();
-
-      setProspects((prev) =>
-        prev.map((p) =>
-          p.id === prospect.id
-            ? {
-                ...p,
-                facebookPsid: psid,
-                facebookStatus: 'sent',
-                facebookSentAtIso: nowIso,
-              }
-            : p
-        )
-      );
-
-      const logEntry: OutreachLog = {
-        id: makeId('log'),
-        ownerId: user?.uid ?? 'local_preview',
-        campaignId: activeCampaign.id,
-        prospectId: prospect.id,
-        companyName: prospect.companyName,
-        recipientEmail: `PSID ${psid}`,
-        subject: `Facebook Page (${sent.pageName})`,
-        gmailMessageId: sent.messageId,
-        gmailThreadId: '',
-        eventType: 'fb_sent',
-        note: message.slice(0, 120),
-        createdAtIso: nowIso,
+      const data = (await res.json()) as {
+        videoId?: string;
+        videoUrl?: string;
+        videoTitle?: string;
+        message?: string;
       };
-
-      if (user) {
-        await markProspectFacebookSentDoc({
-          campaignId: activeCampaign.id,
-          prospectId: prospect.id,
-          facebookSentAtIso: nowIso,
-          facebookPsid: psid,
-        });
-        await createOutreachLogDoc(logEntry);
+      if (!res.ok || !data.videoId) {
+        throw new Error(data.message || 'Could not resolve latest video for this channel.');
       }
-
-      setLogs((prev) => [logEntry, ...prev]);
+      const updated: Prospect = {
+        ...prospect,
+        youtubeChannelUrl: channelUrl,
+        youtubeHandle: prospect.youtubeHandle || extractYouTubeHandle(channelUrl),
+        youtubeVideoId: data.videoId,
+      };
+      await handleSaveProspectDraft(updated);
       setGlobalNotice(
-        `Sent direct Facebook Messenger message to ${prospect.companyName} via ${sent.pageName}.`
+        data.videoTitle
+          ? `Found latest video for ${prospect.companyName}: "${data.videoTitle}"`
+          : `Found latest video (${data.videoId}) for ${prospect.companyName}.`
       );
+      return {
+        videoId: data.videoId,
+        videoUrl: data.videoUrl ?? '',
+        videoTitle: data.videoTitle ?? '',
+      };
     } catch (err) {
       setGlobalNotice(
-        err instanceof Error ? err.message : 'Failed to send Facebook Messenger message.'
+        err instanceof Error ? err.message : 'Unable to find latest YouTube video.'
       );
-      throw err;
+      return null;
     } finally {
-      setIsSendingFacebookApi(false);
+      setIsFindingYouTubeVideo(false);
     }
   };
 
-  const handleMarkInstagramSent = async (prospect: Prospect) => {
-    const cleanHandle = normalizeInstagramHandle(prospect.instagramHandle);
-    if (!cleanHandle) return;
-    const nowIso = new Date().toISOString();
-
-    setProspects((prev) =>
-      prev.map((p) =>
-        p.id === prospect.id
-          ? {
-              ...p,
-              instagramHandle: cleanHandle,
-              instagramStatus: 'sent',
-              instagramSentAtIso: nowIso,
-            }
-          : p
-      )
-    );
-
-    const logEntry: OutreachLog = {
-      id: makeId('log'),
-      ownerId: user?.uid ?? 'local_preview',
-      campaignId: activeCampaign.id,
-      prospectId: prospect.id,
-      companyName: prospect.companyName,
-      recipientEmail: `@${cleanHandle}`,
-      subject: 'Instagram DM',
-      gmailMessageId: '',
-      gmailThreadId: '',
-      eventType: 'ig_sent',
-      note: prospect.instagramMessage.slice(0, 120) || `Sent DM to @${cleanHandle}`,
-      createdAtIso: nowIso,
-    };
-
-    if (user) {
-      await markProspectInstagramSentDoc({
-        campaignId: activeCampaign.id,
-        prospectId: prospect.id,
-        instagramSentAtIso: nowIso,
-      });
-      await createOutreachLogDoc(logEntry);
+  const handleRegenerateYouTubeComment = async (
+    prospect: Prospect,
+    customPrompt: string,
+    videoTitle?: string
+  ): Promise<string | null> => {
+    setIsRegeneratingYouTubeComment(true);
+    setGlobalNotice('');
+    try {
+      const draft = await requestAiDraft(
+        prospect,
+        activeCampaign,
+        false,
+        true,
+        customPrompt,
+        videoTitle ?? ''
+      );
+      const nextComment = draft.youtubeComment || prospect.youtubeComment || '';
+      const channelUrl = extractYouTubeChannelFromProspect(prospect);
+      const updated: Prospect = {
+        ...prospect,
+        youtubeChannelUrl: channelUrl,
+        youtubeHandle: prospect.youtubeHandle || extractYouTubeHandle(channelUrl),
+        youtubeComment: nextComment,
+        youtubeStatus:
+          prospect.youtubeStatus === 'commented'
+            ? 'commented'
+            : channelUrl && nextComment
+            ? 'drafted'
+            : 'none',
+      };
+      await handleSaveProspectDraft(updated);
+      return nextComment;
+    } catch (err) {
+      setGlobalNotice(
+        err instanceof Error ? err.message : 'Could not customize YouTube comment.'
+      );
+      return null;
+    } finally {
+      setIsRegeneratingYouTubeComment(false);
     }
-
-    setLogs((prev) => [logEntry, ...prev]);
-    setGlobalNotice(`Logged Instagram DM to @${cleanHandle} for ${prospect.companyName}.`);
   };
 
-  const handleConfirmSendEmails = async () => {
+  const handlePostYouTubeComment = async (
+    prospect: Prospect,
+    videoIdOverride?: string,
+    videoTitle?: string
+  ) => {
     const hint = user?.email || gmailPrefs.emailHint || undefined;
-    let token = await ensureFreshGmailToken({
+    const token = await ensureFreshGmailToken({
       interactiveFallback: true,
       emailHint: hint,
     });
     if (!token) {
-      setGlobalNotice('Connect your Google account with Gmail access before sending.');
+      setGlobalNotice('Connect your Google account with YouTube access before posting comments.');
+      return;
+    }
+    const activeUser = user ?? auth.currentUser;
+    if (activeUser && !user) {
+      setUser(activeUser);
+    }
+
+    setPostingYouTubeId(prospect.id);
+    setGlobalNotice('');
+    try {
+      const updated = await postSingleYouTubeCommentCore(
+        prospect,
+        activeCampaign,
+        activeUser,
+        token,
+        videoIdOverride,
+        videoTitle
+      );
+      setGlobalNotice(
+        `Posted YouTube comment on ${prospect.companyName}${
+          updated.youtubeVideoId ? ` (video ${updated.youtubeVideoId})` : ''
+        }.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to post YouTube comment.';
+      setGlobalNotice(msg);
+      throw err;
+    } finally {
+      setPostingYouTubeId(null);
+    }
+  };
+
+  const handleConfirmSendEmails = async () => {
+    const hint = user?.email || gmailPrefs.emailHint || undefined;
+    const token = await ensureFreshGmailToken({
+      interactiveFallback: true,
+      emailHint: hint,
+    });
+    if (!token) {
+      setGlobalNotice('Connect your Google account with Gmail & YouTube access before sending.');
       return;
     }
 
@@ -2370,104 +2425,177 @@ export default function App() {
 
     const targetCampaignId = activeCampaign.id;
     const targetSenderName = activeCampaign.senderName;
-    const targets = [...pendingSendProspects];
-    if (targets.length === 0) return;
+    const emailTargets = [...pendingSendProspects];
+    const ytTargets = [...pendingYouTubeCommentProspects];
+    if (emailTargets.length === 0 && ytTargets.length === 0) return;
 
     setIsSendingGmail(true);
     setGlobalNotice('');
+    const totalOps = emailTargets.length + ytTargets.length;
+    setSendProgress(
+      `Dispatching ${emailTargets.length} ${emailTargets.length === 1 ? 'email' : 'emails'}${
+        ytTargets.length > 0
+          ? ` & ${ytTargets.length} YT ${ytTargets.length === 1 ? 'comment' : 'comments'}`
+          : ''
+      } all at once...`
+    );
+    let completedCount = 0;
     let sentCount = 0;
+    let commentedCount = 0;
+    let firstError = '';
+
+    const bumpProgress = () => {
+      completedCount += 1;
+      setSendProgress(`Sending all at once (${completedCount}/${totalOps})...`);
+    };
 
     try {
-      for (let i = 0; i < targets.length; i += 1) {
-        const target = targets[i];
-        setSendProgress(`Sending email ${i + 1} of ${targets.length} to ${target.email}...`);
+      const [emailSettled, ytSettled] = await Promise.all([
+        emailTargets.length > 0
+          ? runWithConcurrency(emailTargets, 6, async (target) => {
+              const sendBatchReq = (bearer: string) =>
+                fetch('/api/gmail/send', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${bearer}`,
+                  },
+                  body: JSON.stringify({
+                    to: target.email,
+                    subject: target.emailSubject,
+                    body: target.emailBody,
+                    fromName: targetSenderName,
+                  }),
+                });
 
-        const postSend = (bearer: string) =>
-          fetch('/api/gmail/send', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${bearer}`,
-            },
-            body: JSON.stringify({
-              to: target.email,
-              subject: target.emailSubject,
-              body: target.emailBody,
-              fromName: targetSenderName,
-            }),
-          });
+              const res = await sendBatchReq(token);
+              if (res.status === 401) {
+                clearCachedGmailToken();
+                throw new Error('Google session expired — click Reconnect Google and try again.');
+              }
 
-        const res = await postSend(token);
-        if (res.status === 401 || res.status === 403) {
-          clearCachedGmailToken();
-          throw new Error('Gmail session expired — click Reconnect Gmail and try again.');
-        }
+              const payload = (await res.json()) as {
+                id?: string;
+                threadId?: string;
+                message?: string;
+              };
 
-        const payload = (await res.json()) as {
-          id?: string;
-          threadId?: string;
-          message?: string;
-        };
+              if (!res.ok) {
+                throw new Error(payload.message || `Failed to send to ${target.email}`);
+              }
 
-        if (!res.ok) {
-          throw new Error(payload.message || `Failed to send to ${target.email}`);
-        }
+              const sentAtIso = new Date().toISOString();
+              const messageId = payload.id ?? '';
+              const threadId = payload.threadId ?? '';
 
-        const sentAtIso = new Date().toISOString();
-        const messageId = payload.id ?? '';
-        const threadId = payload.threadId ?? '';
+              setProspects((prev) =>
+                prev.map((p) =>
+                  p.id === target.id
+                    ? {
+                        ...p,
+                        status: 'sent',
+                        gmailMessageId: messageId,
+                        gmailThreadId: threadId,
+                        sentAtIso,
+                      }
+                    : p
+                )
+              );
 
-        setProspects((prev) =>
-          prev.map((p) =>
-            p.id === target.id
-              ? {
-                  ...p,
-                  status: 'sent',
+              setPendingSendProspects((prev) => prev.filter((p) => p.id !== target.id));
+              setSelectedIds((prev) => prev.filter((id) => id !== target.id));
+
+              const logEntry: OutreachLog = {
+                id: makeId('log'),
+                ownerId: activeUser?.uid ?? 'local_preview',
+                campaignId: target.campaignId || targetCampaignId,
+                prospectId: target.id,
+                companyName: target.companyName,
+                recipientEmail: target.email,
+                subject: target.emailSubject,
+                gmailMessageId: messageId,
+                gmailThreadId: threadId,
+                eventType: 'sent',
+                note: 'Sent all at once via Gmail outreach agent',
+                createdAtIso: sentAtIso,
+              };
+
+              if (activeUser) {
+                await markProspectSentDoc({
+                  campaignId: target.campaignId || targetCampaignId,
+                  prospectId: target.id,
                   gmailMessageId: messageId,
                   gmailThreadId: threadId,
                   sentAtIso,
-                }
-              : p
-          )
-        );
+                });
+                await createOutreachLogDoc(logEntry);
+              }
 
-        // Progressive removal so partial batch failure retries never double-send completed recipients
-        setPendingSendProspects((prev) => prev.filter((p) => p.id !== target.id));
-        setSelectedIds((prev) => prev.filter((id) => id !== target.id));
+              setLogs((prev) => [logEntry, ...prev]);
+              bumpProgress();
+              return target.id;
+            })
+          : Promise.resolve([]),
+        ytTargets.length > 0
+          ? runWithConcurrency(ytTargets, 4, async (target) => {
+              setPostingYouTubeId(target.id);
+              try {
+                const updated = await postSingleYouTubeCommentCore(
+                  target,
+                  activeCampaign,
+                  activeUser ?? null,
+                  token
+                );
+                setPendingYouTubeCommentProspects((prev) =>
+                  prev.filter((p) => p.id !== target.id)
+                );
+                setSelectedIds((prev) => prev.filter((id) => id !== target.id));
+                bumpProgress();
+                return updated.id;
+              } finally {
+                setPostingYouTubeId((prev) => (prev === target.id ? null : prev));
+              }
+            })
+          : Promise.resolve([]),
+      ]);
 
-        const logEntry: OutreachLog = {
-          id: makeId('log'),
-          ownerId: activeUser?.uid ?? 'local_preview',
-          campaignId: target.campaignId || targetCampaignId,
-          prospectId: target.id,
-          companyName: target.companyName,
-          recipientEmail: target.email,
-          subject: target.emailSubject,
-          gmailMessageId: messageId,
-          gmailThreadId: threadId,
-          eventType: 'sent',
-          note: 'Sent via Gmail outreach agent',
-          createdAtIso: sentAtIso,
-        };
-
-        if (activeUser) {
-          await markProspectSentDoc({
-            campaignId: target.campaignId || targetCampaignId,
-            prospectId: target.id,
-            gmailMessageId: messageId,
-            gmailThreadId: threadId,
-            sentAtIso,
-          });
-          await createOutreachLogDoc(logEntry);
+      for (const r of emailSettled) {
+        if (r.status === 'fulfilled') {
+          sentCount += 1;
+        } else {
+          bumpProgress();
+          if (!firstError) {
+            firstError = r.reason instanceof Error ? r.reason.message : 'Gmail send error.';
+          }
         }
-
-        setLogs((prev) => [logEntry, ...prev]);
-        sentCount += 1;
       }
 
-      setGlobalNotice(`Sent ${sentCount} ${sentCount === 1 ? 'email' : 'emails'} via Gmail.`);
+      for (const r of ytSettled) {
+        if (r.status === 'fulfilled') {
+          commentedCount += 1;
+        } else {
+          bumpProgress();
+          if (!firstError) {
+            firstError = r.reason instanceof Error ? r.reason.message : 'YouTube comment error.';
+          }
+        }
+      }
+
+      if (firstError && sentCount === 0 && commentedCount === 0) {
+        throw new Error(firstError);
+      }
+
+      const parts: string[] = [];
+      if (sentCount > 0) parts.push(`sent ${sentCount} ${sentCount === 1 ? 'email' : 'emails'}`);
+      if (commentedCount > 0) {
+        parts.push(
+          `posted ${commentedCount} YouTube ${commentedCount === 1 ? 'comment' : 'comments'}`
+        );
+      }
+      const summary = parts.length > 0 ? `Successfully ${parts.join(' and ')} all at once.` : '';
+      setGlobalNotice(firstError ? `${summary} (${firstError})`.trim() : summary);
     } catch (err) {
-      setGlobalNotice(err instanceof Error ? err.message : 'Gmail sending stopped with an error.');
+      setGlobalNotice(err instanceof Error ? err.message : 'Batch outreach stopped with an error.');
     } finally {
       setIsSendingGmail(false);
       setSendProgress('');
@@ -2519,9 +2647,9 @@ export default function App() {
         });
 
       const res = await postCheck(token);
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         clearCachedGmailToken();
-        throw new Error('Gmail session expired — click Reconnect Gmail and try again.');
+        throw new Error('Google session expired — click Reconnect Google and try again.');
       }
 
       const data = (await res.json()) as {
@@ -2599,14 +2727,7 @@ export default function App() {
   const metrics = useMemo(() => computePipelineMetrics(campaignProspects), [campaignProspects]);
 
   const queueProspects = useMemo(
-    () =>
-      campaignProspects.filter(
-        (p) =>
-          (p.status === 'drafted' || p.status === 'queued') &&
-          isValidEmail(p.email) &&
-          Boolean(p.emailSubject.trim()) &&
-          Boolean(p.emailBody.trim())
-      ),
+    () => getSendableEmailProspects(campaignProspects),
     [campaignProspects]
   );
 
@@ -2616,8 +2737,7 @@ export default function App() {
         (p) =>
           p.status === 'sent' ||
           p.status === 'replied' ||
-          p.instagramStatus === 'sent' ||
-          p.facebookStatus === 'sent'
+          p.youtubeStatus === 'commented'
       ),
     [campaignProspects]
   );
@@ -2632,23 +2752,136 @@ export default function App() {
     [campaignProspects, activeProspectId]
   );
 
-  const readyFacebookProspects = useMemo(
-    () =>
-      selectScheduledFacebookProspects(
-        campaignProspects,
-        activeCampaign.id,
-        AUTOPILOT_LIMITS.maxQueueSize,
-        false
+  const prepareYouTubeTargets = useCallback(
+    (pool: Prospect[], camp: Campaign = activeCampaign): Prospect[] =>
+      filterSendableYouTubeProspects(pool, camp.id).slice(
+        0,
+        AUTOPILOT_LIMITS.allAtOnceBatchSize
       ),
-    [campaignProspects, activeCampaign.id]
+    [activeCampaign]
   );
 
-  const selectedFacebookPage = useMemo(
-    () =>
-      facebookPages.find((pg) => pg.id === (selectedFacebookPageId || facebookPages[0]?.id)) ??
-      null,
-    [facebookPages, selectedFacebookPageId]
+  const readyYouTubeProspects = useMemo(
+    () => prepareYouTubeTargets(campaignProspects, activeCampaign),
+    [prepareYouTubeTargets, campaignProspects, activeCampaign]
   );
+
+  // Syntactic auto-prune: clear any stale or unresolved-token YouTube drafts immediately
+  useEffect(() => {
+    const badSyntacticIds = campaignProspects
+      .filter((p) => {
+        if (p.status === 'archived') return false;
+        if (p.youtubeStatus === 'commented') return false;
+        const hasDraftFlag = p.youtubeStatus === 'drafted';
+        const hasCommentText = (p.youtubeComment ?? '').trim().length > 0;
+        if (!hasDraftFlag && !hasCommentText) return false;
+        return !isYouTubeCommentSendable(p);
+      })
+      .map((p) => p.id);
+    if (badSyntacticIds.length > 0) {
+      void removeNonSendableYouTubeComments(badSyntacticIds);
+    }
+  }, [campaignProspects, removeNonSendableYouTubeComments]);
+
+  // Proactive live prune: remove YouTube comments whose latest video doesn't exist or has comments disabled
+  const checkedYouTubePruneRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const unverified = filterSendableYouTubeProspects(campaignProspects).filter((p) => {
+      if (p.id.startsWith('sample_')) return false;
+      const ytUrl = extractYouTubeChannelFromProspect(p);
+      const cacheKey = `${p.id}:${ytUrl}:${p.youtubeVideoId || ''}`;
+      return !checkedYouTubePruneRef.current.has(cacheKey);
+    });
+    if (unverified.length === 0) return;
+
+    const batch = unverified.slice(0, 10);
+    for (const p of batch) {
+      const ytUrl = extractYouTubeChannelFromProspect(p);
+      checkedYouTubePruneRef.current.add(`${p.id}:${ytUrl}:${p.youtubeVideoId || ''}`);
+    }
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (gmailToken && isGmailTokenFresh(getCachedGmailTokenExpiryMs())) {
+            headers.Authorization = `Bearer ${gmailToken}`;
+          }
+          const res = await fetch('/api/youtube/prune-non-sendable', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              items: batch.map((p) => ({
+                id: p.id,
+                prospectId: p.id,
+                channelUrl: extractYouTubeChannelFromProspect(p),
+                videoId: p.youtubeVideoId || '',
+                commentText: p.youtubeComment || '',
+              })),
+            }),
+          });
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            results?: Array<{
+              id?: string;
+              prospectId?: string;
+              sendable: boolean;
+              videoId?: string;
+            }>;
+          };
+          const results = data.results ?? [];
+          const badIds = results
+            .filter((r) => !r.sendable)
+            .map((r) => r.id || r.prospectId || '')
+            .filter(Boolean);
+          if (badIds.length > 0) {
+            await removeNonSendableYouTubeComments(badIds);
+          }
+          const resolvedVideoMap = new Map(
+            results
+              .filter((r) => r.sendable && r.videoId && (r.id || r.prospectId))
+              .map((r) => [(r.id || r.prospectId)!, r.videoId!])
+          );
+          if (resolvedVideoMap.size > 0) {
+            const authUser = user ?? auth.currentUser;
+            const toPersistVideo: Prospect[] = [];
+            for (const p of prospectsRef.current) {
+              if (p.status === 'archived') continue;
+              const nextVid = resolvedVideoMap.get(p.id);
+              if (!nextVid || p.youtubeVideoId === nextVid) continue;
+              const ytUrl = extractYouTubeChannelFromProspect(p);
+              checkedYouTubePruneRef.current.add(`${p.id}:${ytUrl}:${nextVid}`);
+              toPersistVideo.push({ ...p, youtubeVideoId: nextVid });
+            }
+            if (toPersistVideo.length > 0) {
+              setProspects((prev) =>
+                prev.map((p) => {
+                  if (p.status === 'archived') return p;
+                  const nextVid = resolvedVideoMap.get(p.id);
+                  if (!nextVid || p.youtubeVideoId === nextVid) return p;
+                  return { ...p, youtubeVideoId: nextVid };
+                })
+              );
+              if (authUser) {
+                const cloudTargets = toPersistVideo.filter(
+                  (item) => !item.id.startsWith('sample_') && item.ownerId === authUser.uid
+                );
+                if (cloudTargets.length > 0) {
+                  await Promise.all(
+                    cloudTargets.map((item) => updateProspectDraftFields(item).catch(() => {}))
+                  );
+                }
+              }
+            }
+          }
+        } catch {
+          // Ignore transient network errors during background prune
+        }
+      })();
+    }, 500);
+
+    return () => window.clearTimeout(timer);
+  }, [campaignProspects, gmailToken, user, removeNonSendableYouTubeComments]);
 
   // Live refs for the interval scheduler so timers always see fresh state without re-creating intervals
   const autopilotBusyRef = useRef(false);
@@ -2657,22 +2890,22 @@ export default function App() {
     campaignProspects,
     user,
     gmailToken,
-    facebookConnected,
-    selectedFacebookPageId: selectedFacebookPageId || facebookPages[0]?.id || '',
+    includeYouTubeInAutopilot,
+    autoPostYouTubeOnTick,
     runKeywordStep,
-    runScheduledEmailBatch,
-    runScheduledFacebookBatch,
+    runScheduledDispatchAllAtOnce,
+    runScheduledYouTubeBatch,
   });
   latestSchedulerRef.current = {
     activeCampaign,
     campaignProspects,
     user,
     gmailToken,
-    facebookConnected,
-    selectedFacebookPageId: selectedFacebookPageId || facebookPages[0]?.id || '',
+    includeYouTubeInAutopilot,
+    autoPostYouTubeOnTick,
     runKeywordStep,
-    runScheduledEmailBatch,
-    runScheduledFacebookBatch,
+    runScheduledDispatchAllAtOnce,
+    runScheduledYouTubeBatch,
   };
 
   useEffect(() => {
@@ -2685,37 +2918,46 @@ export default function App() {
       const cfg = normalizeAutopilotConfig(workingCampaign);
       if (!cfg.autopilotEnabled) return;
 
-      const nowMs = Date.now();
-      const keywordDue = isScheduleDue(cfg.lastKeywordAtIso, cfg.keywordIntervalMinutes, nowMs);
-      const emailDue = isScheduleDue(cfg.lastEmailRunAtIso, cfg.emailIntervalMinutes, nowMs);
-      if (!keywordDue && !emailDue) return;
+      const plan = evaluateAutopilotTickPlan({
+        autopilotEnabled: cfg.autopilotEnabled,
+        lastKeywordAtIso: cfg.lastKeywordAtIso,
+        lastEmailRunAtIso: cfg.lastEmailRunAtIso,
+        keywordIntervalMinutes: cfg.keywordIntervalMinutes,
+        emailIntervalMinutes: cfg.emailIntervalMinutes,
+        nowMs: Date.now(),
+      });
+      if (!plan.shouldRunKeyword && !plan.shouldRunDispatch) return;
 
-      if (!keywordDue && emailDue) {
+      let freshToken =
+        snap.gmailToken && isGoogleTokenUsable(getCachedGmailTokenExpiryMs())
+          ? snap.gmailToken
+          : getCachedGmailToken();
+      if (!freshToken || !isGoogleTokenUsable(getCachedGmailTokenExpiryMs())) {
+        const hint = snap.user?.email || gmailPrefsRef.current.emailHint || undefined;
+        freshToken = await ensureFreshGmailToken({
+          interactiveFallback: false,
+          emailHint: hint,
+        });
+      }
+
+      if (!plan.shouldRunKeyword && plan.shouldRunDispatch) {
         const emailCandidates = selectScheduledEmailProspects(
           snap.campaignProspects,
           workingCampaign.id,
           cfg.emailsPerBatch
         );
-        const fbCandidates = selectScheduledFacebookProspects(
-          snap.campaignProspects,
-          workingCampaign.id,
-          cfg.emailsPerBatch,
-          false
-        );
-        const canRunEmail =
-          emailCandidates.length > 0 &&
-          Boolean(snap.gmailToken && isGmailTokenFresh(getCachedGmailTokenExpiryMs()));
-        const canRunFb =
-          fbCandidates.length > 0 &&
-          snap.facebookConnected &&
-          Boolean(snap.selectedFacebookPageId);
+        const ytCandidates = snap.autoPostYouTubeOnTick
+          ? selectScheduledYouTubeProspects(
+              snap.campaignProspects,
+              workingCampaign.id,
+              cfg.emailsPerBatch >= 100 ? AUTOPILOT_LIMITS.allAtOnceBatchSize : cfg.emailsPerBatch
+            )
+          : [];
 
-        if (emailCandidates.length === 0 && fbCandidates.length === 0) return;
-        if (!canRunEmail && !canRunFb) {
-          if (emailCandidates.length > 0) {
-            const pausedMsg = `Outreach batch paused (${emailCandidates.length} email ready) — reconnect Google & Gmail.`;
-            setAutopilotStatusText((prev) => (prev === pausedMsg ? prev : pausedMsg));
-          }
+        if (emailCandidates.length === 0 && ytCandidates.length === 0) return;
+        if (!freshToken) {
+          const pausedMsg = `Outreach batch paused (${emailCandidates.length} email · ${ytCandidates.length} YT ready) — reconnect Google (Gmail & YouTube).`;
+          setAutopilotStatusText((prev) => (prev === pausedMsg ? prev : pausedMsg));
           return;
         }
       }
@@ -2724,30 +2966,47 @@ export default function App() {
       setIsRunningAutopilotCycle(true);
       try {
         let workingProspects = snap.campaignProspects;
+        let addedCount = 0;
+        let addedProspects: Prospect[] = [];
 
-        if (keywordDue) {
+        if (plan.shouldRunKeyword) {
           const stepRes = await snap.runKeywordStep(
             workingCampaign,
             workingProspects,
-            snap.user
+            snap.user,
+            undefined,
+            snap.includeYouTubeInAutopilot
           );
           workingCampaign = stepRes.campaign;
-          workingProspects = [...stepRes.addedProspects, ...workingProspects];
+          addedProspects = stepRes.addedProspects;
+          addedCount = addedProspects.length;
+          workingProspects = [...addedProspects, ...workingProspects];
         }
 
-        if (emailDue) {
-          const afterEmailCamp = await snap.runScheduledEmailBatch(
+        const shouldDispatchNow = plan.shouldRunKeyword
+          ? plan.shouldDispatchAfterKeyword(Date.now(), addedCount)
+          : plan.shouldRunDispatch;
+
+        if (shouldDispatchNow) {
+          const latestToken =
+            freshToken && isGoogleTokenUsable(getCachedGmailTokenExpiryMs())
+              ? freshToken
+              : getCachedGmailToken();
+          await snap.runScheduledDispatchAllAtOnce({
+            campaign: workingCampaign,
+            prospects: workingProspects,
+            currentUser: snap.user,
+            token: latestToken,
+            includeYouTubeComments: snap.autoPostYouTubeOnTick,
+            interactive: false,
+          });
+        } else if (plan.shouldRunKeyword && snap.autoPostYouTubeOnTick && addedProspects.length > 0) {
+          await snap.runScheduledYouTubeBatch(
             workingCampaign,
-            workingProspects,
+            addedProspects,
             snap.user,
-            snap.gmailToken
-          );
-          await snap.runScheduledFacebookBatch(
-            afterEmailCamp,
-            workingProspects,
-            snap.user,
-            snap.facebookConnected,
-            snap.selectedFacebookPageId
+            freshToken,
+            { force: true, interactive: false, skipCampaignTimestampUpdate: true }
           );
         }
       } catch (err) {
@@ -2760,10 +3019,10 @@ export default function App() {
 
     const initialTimer = window.setTimeout(() => {
       void tick();
-    }, 2000);
+    }, 800);
     const intervalId = window.setInterval(() => {
       void tick();
-    }, 15_000);
+    }, 10_000);
 
     return () => {
       window.clearTimeout(initialTimer);
@@ -2776,241 +3035,82 @@ export default function App() {
     queue: 'Outreach Queue',
     autopilot: 'Autopilot',
     sent: 'Sent & Replies',
-    copilot: 'AI Copilot',
-    match: 'Smart Match',
     setup: 'Campaign Setup',
   };
 
-  const resolvedChatSession = useMemo(
-    () => chatSessions.find((s) => s.id === activeChatSessionId) ?? chatSessions[0],
-    [chatSessions, activeChatSessionId]
-  );
+  const handleOpenBatchSend = async (emailSubset?: Prospect[], ytSubset?: Prospect[]) => {
+    const selectedPool = campaignProspects.filter((p) => selectedIds.includes(p.id));
+    const emailPool = emailSubset ?? selectedPool;
+    const ytPool = ytSubset ?? emailSubset ?? selectedPool;
 
-  const handleNewChatSession = async () => {
-    const ownerId = user?.uid ?? 'local_preview';
-    const next = createDefaultChatSession(ownerId);
-    setChatSessions((prev) => [next, ...prev]);
-    setActiveChatSessionId(next.id);
-    setChatError('');
-    if (user) {
-      await createChatSessionDoc(next);
-    }
-  };
+    const emailCandidates = getSendableEmailProspects(emailPool);
+    let ytCandidates = prepareYouTubeTargets(ytPool, activeCampaign);
 
-  const handleDeleteChatSession = async (sessionId: string) => {
-    const remaining = chatSessions.filter((s) => s.id !== sessionId);
-    if (remaining.length === 0) {
-      const fresh = createDefaultChatSession(user?.uid ?? 'local_preview');
-      setChatSessions([fresh]);
-      setActiveChatSessionId(fresh.id);
-      if (user) {
-        await createChatSessionDoc(fresh);
-      }
-    } else {
-      setChatSessions(remaining);
-      if (activeChatSessionId === sessionId) {
-        setActiveChatSessionId(remaining[0].id);
-      }
-    }
-    if (user) {
-      await deleteChatSessionDoc(sessionId);
-    }
-  };
-
-  const handleChangeChatConfig = async (updates: {
-    roleId: ChatbotRoleId;
-    model: ChatbotModelId;
-  }) => {
-    if (!resolvedChatSession) return;
-    setChatSessions((prev) =>
-      prev.map((s) =>
-        s.id === resolvedChatSession.id
-          ? { ...s, roleId: updates.roleId, model: updates.model, updatedAtIso: new Date().toISOString() }
-          : s
-      )
-    );
-    if (user) {
-      await updateChatSessionDoc(resolvedChatSession.id, user.uid, {
-        title: resolvedChatSession.title,
-        roleId: updates.roleId,
-        model: updates.model,
-      });
-    }
-  };
-
-  const handleSendChatMessage = async (text: string, includeCampaignContext: boolean) => {
-    if (!resolvedChatSession) return;
-    const ownerId = user?.uid ?? 'local_preview';
-    const sessionId = resolvedChatSession.id;
-    const nowIso = new Date().toISOString();
-
-    const userMsg: ChatMessageItem = {
-      id: makeId('msg'),
-      role: 'user',
-      text,
-      createdAtIso: nowIso,
-    };
-
-    const nextTitle =
-      resolvedChatSession.messages.length === 0
-        ? text.slice(0, 48).trim() || resolvedChatSession.title
-        : resolvedChatSession.title;
-
-    setChatSessions((prev) =>
-      prev.map((s) =>
-        s.id === sessionId
-          ? {
-              ...s,
-              title: nextTitle,
-              updatedAtIso: nowIso,
-              messages: [...s.messages, userMsg],
-            }
-          : s
-      )
-    );
-    setChatError('');
-    setIsChatSending(true);
-
-    try {
-      if (user) {
-        await updateChatSessionDoc(sessionId, ownerId, {
-          title: nextTitle,
-          roleId: resolvedChatSession.roleId,
-          model: resolvedChatSession.model,
-        });
-        await createChatMessageDoc({ ownerId, sessionId, message: userMsg });
-      }
-
-      const campaignContext = includeCampaignContext
-        ? [
-            `Campaign: ${activeCampaign.name}`,
-            `Target ICP: ${activeCampaign.targetAudience}`,
-            `Offer: ${activeCampaign.offerSummary}`,
-            `Prospects in pipeline (${campaignProspects.length}): ${campaignProspects
-              .slice(0, 6)
-              .map((p) => `${p.companyName} (${p.contactRole || 'Contact'}, ${p.status})`)
-              .join('; ')}`,
-          ].join('\n')
-        : '';
-
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: text,
-          roleId: resolvedChatSession.roleId,
-          model: resolvedChatSession.model,
-          history: resolvedChatSession.messages.map((m) => ({ role: m.role, text: m.text })),
-          campaignContext,
-        }),
-      });
-
-      const data = (await res.json()) as {
-        reply?: string;
-        model?: ChatbotModelId;
-        message?: string;
-      };
-      if (!res.ok || !data.reply) {
-        throw new Error(data.message || 'Chat request failed.');
-      }
-
-      const assistantMsg: ChatMessageItem = {
-        id: makeId('msg'),
-        role: 'model',
-        text: data.reply,
-        model: data.model ?? resolvedChatSession.model,
-        createdAtIso: new Date().toISOString(),
-      };
-
-      setChatSessions((prev) =>
-        prev.map((s) =>
-          s.id === sessionId
-            ? {
-                ...s,
-                updatedAtIso: assistantMsg.createdAtIso,
-                messages: [...s.messages, assistantMsg],
-              }
-            : s
-        )
-      );
-
-      if (user) {
-        await createChatMessageDoc({ ownerId, sessionId, message: assistantMsg });
-      }
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'Unable to send message.');
-    } finally {
-      setIsChatSending(false);
-    }
-  };
-
-  const handleAddKnowledgeItem = async (input: {
-    title: string;
-    category: KnowledgeItem['category'];
-    content: string;
-    mediaType: KnowledgeMediaType;
-    mediaName?: string;
-    mediaMimeType?: string;
-    mediaBase64?: string;
-  }) => {
-    const res = await fetch('/api/match/embed', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: `${input.title}\n${input.content}`,
-        media:
-          input.mediaBase64 && input.mediaMimeType
-            ? { data: input.mediaBase64, mimeType: input.mediaMimeType }
-            : undefined,
-      }),
+    const unverifiedYt = ytCandidates.filter((p) => {
+      if (p.id.startsWith('sample_')) return false;
+      const ytUrl = extractYouTubeChannelFromProspect(p);
+      return !checkedYouTubePruneRef.current.has(`${p.id}:${ytUrl}:${p.youtubeVideoId || ''}`);
     });
 
-    const data = (await res.json()) as { embedding?: number[]; message?: string };
-    if (!res.ok || !Array.isArray(data.embedding)) {
-      throw new Error(data.message || 'Failed to compute Gemini embedding.');
+    if (unverifiedYt.length > 0) {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (gmailToken && isGmailTokenFresh(getCachedGmailTokenExpiryMs())) {
+          headers.Authorization = `Bearer ${gmailToken}`;
+        }
+        const res = await fetch('/api/youtube/prune-non-sendable', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            items: unverifiedYt.map((p) => ({
+              id: p.id,
+              prospectId: p.id,
+              channelUrl: extractYouTubeChannelFromProspect(p),
+              videoId: p.youtubeVideoId || '',
+              commentText: p.youtubeComment || '',
+            })),
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            results?: Array<{ id?: string; prospectId?: string; sendable: boolean; videoId?: string }>;
+          };
+          const badSet = new Set(
+            (data.results ?? [])
+              .filter((r) => !r.sendable)
+              .map((r) => r.id || r.prospectId || '')
+              .filter(Boolean)
+          );
+          if (badSet.size > 0) {
+            void removeNonSendableYouTubeComments(Array.from(badSet));
+            ytCandidates = ytCandidates.filter((p) => !badSet.has(p.id));
+          }
+          for (const r of data.results ?? []) {
+            const rid = r.id || r.prospectId || '';
+            if (r.sendable && rid) {
+              const matched = unverifiedYt.find((p) => p.id === rid);
+              if (matched) {
+                const ytUrl = extractYouTubeChannelFromProspect(matched);
+                checkedYouTubePruneRef.current.add(
+                  `${matched.id}:${ytUrl}:${matched.youtubeVideoId || ''}`
+                );
+              }
+            }
+          }
+        }
+      } catch {
+        // Proceed with client-validated candidates if network check is unavailable
+      }
     }
 
-    const ownerId = user?.uid ?? 'local_preview';
-    const newItem: KnowledgeItem = {
-      id: makeId('kb'),
-      ownerId,
-      title: input.title,
-      category: input.category,
-      content: input.content,
-      mediaType: input.mediaType,
-      mediaName: input.mediaName ?? '',
-      mediaMimeType: input.mediaMimeType ?? '',
-      embedding: data.embedding,
-      createdAtIso: new Date().toISOString(),
-    };
-
-    if (user) {
-      await saveKnowledgeItemDoc(newItem);
-    }
-    setKnowledgeItems((prev) => [newItem, ...prev]);
-  };
-
-  const handleDeleteKnowledgeItem = async (itemId: string) => {
-    setKnowledgeItems((prev) => prev.filter((k) => k.id !== itemId));
-    if (user) {
-      await deleteKnowledgeItemDoc(itemId);
-    }
-  };
-
-  const handleOpenBatchSend = (subset?: Prospect[]) => {
-    const candidates = (subset ?? campaignProspects.filter((p) => selectedIds.includes(p.id))).filter(
-      (p) =>
-        isValidEmail(p.email) &&
-        Boolean(p.emailSubject.trim()) &&
-        Boolean(p.emailBody.trim()) &&
-        p.status !== 'sent' &&
-        p.status !== 'replied'
-    );
-    if (candidates.length === 0) {
-      setGlobalNotice('Select drafted prospects with valid email addresses to send via Gmail.');
+    if (emailCandidates.length === 0 && ytCandidates.length === 0) {
+      setGlobalNotice(
+        'No drafted emails or sendable YouTube comments found in this selection.'
+      );
       return;
     }
-    setPendingSendProspects(candidates);
+    setPendingSendProspects(emailCandidates);
+    setPendingYouTubeCommentProspects(ytCandidates);
   };
 
   return (
@@ -3031,13 +3131,6 @@ export default function App() {
         onToggleKeepGmailSignedIn={handleToggleKeepGmailSignedIn}
         onSignIn={() => void handleGoogleSignIn()}
         onSignOut={() => void handleSignOut()}
-        facebookConfigured={facebookConfigured}
-        facebookConnected={facebookConnected}
-        facebookUserName={facebookUserName}
-        facebookPagesCount={facebookPages.length}
-        isConnectingFacebook={isConnectingFacebook}
-        onConnectFacebook={() => void handleConnectFacebook()}
-        onDisconnectFacebook={() => void handleDisconnectFacebook()}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
         counts={{
@@ -3099,12 +3192,18 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => handleOpenBatchSend(queueProspects)}
-              disabled={queueProspects.length === 0}
+              onClick={() => handleOpenBatchSend(campaignProspects, campaignProspects)}
+              disabled={queueProspects.length === 0 && readyYouTubeProspects.length === 0}
               className="h-9 px-4 text-xs sm:text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <Send className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Send Queued ({queueProspects.length})</span>
+              <span>
+                {queueProspects.length > 0 && readyYouTubeProspects.length > 0
+                  ? `Send All (${queueProspects.length}E · ${readyYouTubeProspects.length}YT)`
+                  : queueProspects.length > 0
+                  ? `Send All Queued (${queueProspects.length})`
+                  : `Post All YT (${readyYouTubeProspects.length})`}
+              </span>
             </button>
           </div>
         </header>
@@ -3113,7 +3212,7 @@ export default function App() {
           {!user && authInitialized && (
             <div className="bg-white border border-[#E2DFD7] rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs sm:text-sm text-zinc-600">
-                Preview workspace active. Sign in with Google to save campaigns to cloud storage and send scheduled or manual outreach emails from your Gmail.
+                Preview workspace active. Sign in with Google to save campaigns to cloud storage, send scheduled or manual outreach emails from your Gmail, and post YouTube comments.
               </p>
               <button
                 type="button"
@@ -3121,7 +3220,7 @@ export default function App() {
                 disabled={isSigningIn}
                 className="h-8 px-3.5 text-xs font-semibold text-[#0F766E] bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md transition-colors whitespace-nowrap shrink-0"
               >
-                {isSigningIn ? 'Connecting...' : 'Connect Google & Gmail'}
+                {isSigningIn ? 'Connecting...' : 'Connect Google (Gmail & YouTube)'}
               </button>
             </div>
           )}
@@ -3152,13 +3251,13 @@ export default function App() {
             >
               <div className="bg-white p-4 sm:p-5 space-y-1">
                 <p className="text-xs font-medium text-zinc-500">Discovered Prospects</p>
-                <div className="flex items-baseline gap-2">
+                <div className="flex flex-wrap items-baseline gap-2">
                   <p className="font-mono text-2xl font-semibold text-[#141517] tabular-nums">
                     {metrics.total}
                   </p>
-                  {metrics.instagramFound > 0 && (
+                  {metrics.youtubeFound > 0 && (
                     <span className="font-mono text-xs text-zinc-500 tabular-nums">
-                      {metrics.instagramFound} with IG
+                      {`${metrics.youtubeFound} YT`}
                     </span>
                   )}
                 </div>
@@ -3171,18 +3270,13 @@ export default function App() {
               </div>
               <div className="bg-white p-4 sm:p-5 space-y-1">
                 <p className="text-xs font-medium text-zinc-500">Emails Sent</p>
-                <div className="flex items-baseline gap-2">
+                <div className="flex flex-wrap items-baseline gap-2">
                   <p className="font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
                     {metrics.sent}
                   </p>
-                  {(metrics.instagramSent > 0 || (metrics.facebookSent ?? 0) > 0) && (
+                  {metrics.youtubeCommented > 0 && (
                     <span className="font-mono text-xs text-emerald-700 tabular-nums">
-                      {[
-                        metrics.instagramSent > 0 ? `+ ${metrics.instagramSent} IG` : '',
-                        (metrics.facebookSent ?? 0) > 0 ? `+ ${metrics.facebookSent} FB` : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
+                      {`+ ${metrics.youtubeCommented} YT`}
                     </span>
                   )}
                 </div>
@@ -3231,23 +3325,16 @@ export default function App() {
                       'Independent specialty coffee roasters in Portland and Seattle handling wholesale emails and DMs manually';
                     const defaultYtPrompt =
                       'Tech reviewers, fitness creators, and coding educators on YouTube';
-                    const defaultIgPrompt =
-                      'Fitness coaches and nutrition creators on Instagram';
                     const currentAudience = activeCampaign.targetAudience.trim();
                     const isDefaultPrompt =
                       !currentAudience ||
                       currentAudience.startsWith(defaultWebPrefix) ||
-                      currentAudience === defaultYtPrompt ||
-                      currentAudience === defaultIgPrompt;
+                      currentAudience === defaultYtPrompt;
 
                     let nextAudience = activeCampaign.targetAudience;
                     if (isDefaultPrompt) {
                       nextAudience =
-                        provider === 'youtube'
-                          ? defaultYtPrompt
-                          : provider === 'instagram'
-                          ? defaultIgPrompt
-                          : fullDefaultWebPrompt;
+                        provider === 'youtube' ? defaultYtPrompt : fullDefaultWebPrompt;
                     }
                     void updateCampaignLocalAndCloud({
                       ...activeCampaign,
@@ -3262,6 +3349,11 @@ export default function App() {
                       autoDraft: checked,
                     })
                   }
+                  autoPostYouTube={autoPostYouTubeAfterDiscovery}
+                  onChangeAutoPostYouTube={setAutoPostYouTubeAfterDiscovery}
+                  prioritizeFrequentCreators={prioritizeFrequentCreators}
+                  onChangePrioritizeFrequentCreators={setPrioritizeFrequentCreators}
+                  hasGoogleToken={Boolean(gmailToken)}
                   tavilyConfigured={tavilyConfigured}
                   exaConfigured={exaConfigured}
                   firecrawlConfigured={firecrawlConfigured}
@@ -3308,13 +3400,23 @@ export default function App() {
                     }
                     onBatchFindEmails={() => void handleBatchFindEmails()}
                     onBatchDraft={() => void handleBatchDraft()}
-                    onBatchSend={() => handleOpenBatchSend()}
+                    onBatchSend={() => {
+                      const visibleSelected = visibleTableProspects.filter((p) =>
+                        selectedIds.includes(p.id)
+                      );
+                      handleOpenBatchSend(visibleSelected, visibleSelected);
+                    }}
+                    onBatchSendAllReady={() =>
+                      handleOpenBatchSend(campaignProspects, campaignProspects)
+                    }
                     onLoadSampleLeads={() => void handleLoadSampleLeads()}
                     isLoading={isLoadingData}
                     isDraftingBatch={isDraftingBatch}
                     isFindingEmailsBatch={isFindingEmailsBatch}
                     isSplitOpen={Boolean(activeProspect)}
                     showStatusTabs={activeView === 'pipeline'}
+                    campaignReadyEmailCount={queueProspects.length}
+                    campaignReadyYouTubeCount={readyYouTubeProspects.length}
                     emptyTitle={
                       activeView === 'queue'
                         ? 'No emails queued to send yet'
@@ -3323,7 +3425,7 @@ export default function App() {
                     emptyDescription={
                       activeView === 'queue'
                         ? 'Draft outreach emails and confirm a recipient email address for prospects in your pipeline to queue them here.'
-                        : 'Enter a keyword above and click Find All Prospects to search YouTube, Instagram, Facebook, and web engines all at once, or load sample leads to test the workflow.'
+                        : 'Enter a keyword above and click Find All Prospects to search Web and YouTube channels all at once, or load sample leads to test the workflow.'
                     }
                   />
                 </div>
@@ -3335,24 +3437,26 @@ export default function App() {
                       isDrafting={draftingId === activeProspect.id}
                       isEnriching={enrichingId === activeProspect.id}
                       isFindingEmail={findingEmailId === activeProspect.id}
+                      isFindingYouTubeVideo={isFindingYouTubeVideo}
+                      isRegeneratingYouTubeComment={isRegeneratingYouTubeComment}
+                      isPostingYouTube={postingYouTubeId === activeProspect.id}
+                      hasGoogleToken={Boolean(gmailToken)}
+                      youtubeCommentStyle={
+                        activeCampaign.youtubeCommentStyle || DEFAULT_YOUTUBE_COMMENT_STYLE
+                      }
                       onClose={() => setActiveProspectId(null)}
                       onSaveDraft={handleSaveProspectDraft}
                       onGenerateAiDraft={handleGenerateSingleDraft}
                       onEnrichFromWebsite={handleEnrichProspect}
                       onFindEmail={handleFindSingleEmail}
-                      onRequestSend={(p) => setPendingSendProspects([p])}
-                      onMarkInstagramSent={(p) => void handleMarkInstagramSent(p)}
-                      onMarkFacebookSent={(p) => void handleMarkFacebookSent(p)}
-                      onSendFacebookApi={handleSendFacebookApi}
-                      facebookConnected={facebookConnected}
-                      facebookPages={facebookPages}
-                      selectedFacebookPageId={selectedFacebookPageId}
-                      onSelectFacebookPageId={setSelectedFacebookPageId}
-                      facebookThreads={facebookThreads}
-                      isLoadingFacebookThreads={isLoadingFacebookThreads}
-                      isSendingFacebookApi={isSendingFacebookApi}
-                      onLoadFacebookThreads={handleLoadFacebookThreads}
-                      onConnectFacebook={() => void handleConnectFacebook()}
+                      onRequestSend={(p) => {
+                        setPendingSendProspects([p]);
+                        setPendingYouTubeCommentProspects(prepareYouTubeTargets([p], activeCampaign));
+                      }}
+                      onFindLatestYouTubeVideo={handleFindLatestYouTubeVideo}
+                      onRegenerateYouTubeComment={handleRegenerateYouTubeComment}
+                      onPostYouTubeComment={handlePostYouTubeComment}
+                      onConnectGoogle={() => void handleGoogleSignIn()}
                       onDelete={(p) => void handleDeleteProspect(p)}
                     />
                   </div>
@@ -3369,28 +3473,20 @@ export default function App() {
               isRestoringGmail={false}
               senderEmail={user?.email ?? ''}
               readyEmailCount={queueProspects.length}
-              facebookConnected={facebookConnected}
-              facebookUserName={facebookUserName}
-              facebookPages={facebookPages}
-              selectedFacebookPageId={selectedFacebookPageId}
-              readyFacebookProspects={readyFacebookProspects}
-              isConnectingFacebook={isConnectingFacebook}
-              isSyncingFacebook={isSyncingAutopilotFb}
-              isSendingFacebookApi={isSendingFacebookApi}
-              facebookDiagnostics={facebookDiagnostics}
-              isCheckingFacebookDomain={isCheckingFacebookDomain}
-              isSyncingFacebookDomain={isSyncingFacebookDomain}
-              facebookDomainMessage={facebookDomainMessage}
+              readyYouTubeProspects={readyYouTubeProspects}
+              includeYouTubeInAutopilot={includeYouTubeInAutopilot}
+              autoPostYouTubeOnTick={autoPostYouTubeOnTick}
+              prioritizeFrequentCreators={prioritizeFrequentCreators}
+              isPostingYouTubeBatch={isPostingYouTubeBatch}
+              postingYouTubeProspectId={postingYouTubeId}
               isResearchingKeywords={isResearchingKeywords}
               isRunningCycle={isRunningAutopilotCycle || isDiscovering}
-              autopilotStatusText={
-                autopilotStatusText ||
-                (facebookConnected && facebookPages.length === 0 && facebookPagesError
-                  ? facebookPagesError
-                  : '')
-              }
+              autopilotStatusText={autopilotStatusText}
               keywordRationale={keywordRationale}
               logs={campaignLogs}
+              onChangeIncludeYouTube={setIncludeYouTubeInAutopilot}
+              onChangeAutoPostYouTube={setAutoPostYouTubeOnTick}
+              onChangePrioritizeFrequentCreators={setPrioritizeFrequentCreators}
               onResearchKeywords={handleResearchKeywords}
               onAddManualKeyword={handleAddManualKeyword}
               onRemoveKeyword={handleRemoveKeyword}
@@ -3401,13 +3497,9 @@ export default function App() {
               onPauseAutopilot={handlePauseAutopilot}
               onRunFullCycleNow={handleRunFullCycleNow}
               onConnectGmail={() => void handleGoogleSignIn()}
-              onConnectFacebook={() => void handleConnectFacebook()}
-              onSelectFacebookPageId={setSelectedFacebookPageId}
-              onSyncAndSendFacebook={handleSyncAndSendAutopilotFacebook}
-              onSendFacebookApi={handleSendFacebookApi}
-              onMarkFacebookSent={handleMarkFacebookSent}
-              onRefreshFacebookDiagnostics={handleRefreshFacebookDiagnostics}
-              onSyncFacebookDomain={handleSyncFacebookDomain}
+              onRunYouTubeBatchNow={handleRunYouTubeBatchNow}
+              onPostSingleYouTubeComment={(p) => handlePostYouTubeComment(p)}
+              onRemoveYouTubeComment={handleRemoveYouTubeComment}
               onInspectProspect={(prospectId) => {
                 setActiveProspectId(prospectId);
                 setActiveView('pipeline');
@@ -3430,46 +3522,6 @@ export default function App() {
             />
           )}
 
-          {activeView === 'copilot' && (
-            <ChatbotView
-              sessions={chatSessions}
-              activeSessionId={resolvedChatSession?.id ?? ''}
-              activeCampaign={activeCampaign}
-              prospects={campaignProspects}
-              isSending={isChatSending}
-              errorMsg={chatError}
-              onDismissError={() => setChatError('')}
-              onSelectSession={setActiveChatSessionId}
-              onNewSession={() => void handleNewChatSession()}
-              onDeleteSession={(id) => void handleDeleteChatSession(id)}
-              onChangeSessionConfig={(updates) => void handleChangeChatConfig(updates)}
-              onSendMessage={handleSendChatMessage}
-            />
-          )}
-
-          {activeView === 'match' && (
-            <SmartMatchView
-              prospects={campaignProspects}
-              knowledgeItems={knowledgeItems}
-              prospectEmbeddings={prospectEmbeddings}
-              onCacheProspectEmbeddings={(updates) =>
-                setProspectEmbeddings((prev) => {
-                  const next = { ...prev };
-                  for (const u of updates) {
-                    next[u.id] = u.embedding;
-                  }
-                  return next;
-                })
-              }
-              onAddKnowledgeItem={handleAddKnowledgeItem}
-              onDeleteKnowledgeItem={handleDeleteKnowledgeItem}
-              onInspectProspect={(prospectId) => {
-                setActiveProspectId(prospectId);
-                setActiveView('pipeline');
-              }}
-            />
-          )}
-
           {activeView === 'setup' && (
             <CampaignSetupView
               campaign={activeCampaign}
@@ -3485,12 +3537,16 @@ export default function App() {
 
       <SendConfirmationModal
         prospects={pendingSendProspects}
+        youtubeProspects={pendingYouTubeCommentProspects}
         senderEmail={user?.email ?? ''}
         hasGmailToken={Boolean(gmailToken)}
         isSending={isSendingGmail}
         sendProgress={sendProgress}
         onCancel={() => {
-          if (!isSendingGmail) setPendingSendProspects([]);
+          if (!isSendingGmail) {
+            setPendingSendProspects([]);
+            setPendingYouTubeCommentProspects([]);
+          }
         }}
         onConfirmSend={() => void handleConfirmSendEmails()}
         onConnectGmail={() => void handleGoogleSignIn()}
@@ -3502,9 +3558,9 @@ export default function App() {
         senderEmail={user?.email ?? ''}
         hasGmailToken={Boolean(gmailToken)}
         readyEmailCount={queueProspects.length}
-        facebookConnected={facebookConnected}
-        facebookPageName={selectedFacebookPage?.name || facebookUserName}
-        readyFacebookCount={readyFacebookProspects.length}
+        readyYouTubeCount={readyYouTubeProspects.length}
+        includeYouTubeInAutopilot={includeYouTubeInAutopilot}
+        autoPostYouTubeOnTick={autoPostYouTubeOnTick}
         onCancel={() => setShowAutopilotConfirmModal(false)}
         onConfirmArm={() => void handleConfirmArmAutopilot()}
         onConnectGmail={() => void handleGoogleSignIn()}

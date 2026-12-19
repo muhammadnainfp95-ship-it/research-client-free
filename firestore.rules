@@ -64,6 +64,39 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'ownerId', 'name', 'targetAudience', 'offerSummary',
+          'senderName', 'searchProvider', 'autoDraft', 'youtubeCommentStyle',
+          'autopilotEnabled', 'keywordIntervalMinutes', 'emailIntervalMinutes',
+          'emailsPerBatch', 'keywordQueue', 'usedKeywords',
+          'lastKeywordAtIso', 'lastEmailRunAtIso',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.targetAudience is string && data.targetAudience.size() >= 1 && data.targetAudience.size() <= 300 &&
+        data.offerSummary is string && data.offerSummary.size() >= 1 && data.offerSummary.size() <= 800 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+        data.searchProvider in ['all', 'web_only', 'tavily', 'exa', 'firecrawl', 'gemini_search', 'both', 'youtube', 'instagram'] &&
+        data.autoDraft is bool &&
+        (!('youtubeCommentStyle' in data) || (data.youtubeCommentStyle is string && data.youtubeCommentStyle.size() <= 500)) &&
+        data.autopilotEnabled is bool &&
+        data.keywordIntervalMinutes is int && data.keywordIntervalMinutes >= 5 && data.keywordIntervalMinutes <= 1440 &&
+        data.emailIntervalMinutes is int && data.emailIntervalMinutes >= 5 && data.emailIntervalMinutes <= 1440 &&
+        data.emailsPerBatch is int && data.emailsPerBatch >= 1 && data.emailsPerBatch <= 100 &&
+        data.keywordQueue is list && data.keywordQueue.size() <= 30 &&
+        (data.keywordQueue.size() == 0 || (data.keywordQueue[0] is string && data.keywordQueue[0].size() <= 160)) &&
+        data.usedKeywords is list && data.usedKeywords.size() <= 40 &&
+        (data.usedKeywords.size() == 0 || (data.usedKeywords[0] is string && data.usedKeywords[0].size() <= 160)) &&
+        data.lastKeywordAtIso is string && data.lastKeywordAtIso.size() <= 40 &&
+        data.lastEmailRunAtIso is string && data.lastEmailRunAtIso.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Update-safe validation helper allowing untouched legacy fields on pre-existing campaigns
+    function isValidCampaignUpdate(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'targetAudience', 'offerSummary',
           'senderName', 'searchProvider', 'autoDraft',
           'autopilotEnabled', 'keywordIntervalMinutes', 'emailIntervalMinutes',
           'emailsPerBatch', 'keywordQueue', 'usedKeywords',
@@ -78,10 +111,11 @@ service cloud.firestore {
         data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
         data.searchProvider in ['all', 'web_only', 'tavily', 'exa', 'firecrawl', 'gemini_search', 'both', 'youtube', 'instagram'] &&
         data.autoDraft is bool &&
+        (!('youtubeCommentStyle' in data) || (data.youtubeCommentStyle is string && data.youtubeCommentStyle.size() <= 500)) &&
         data.autopilotEnabled is bool &&
         data.keywordIntervalMinutes is int && data.keywordIntervalMinutes >= 5 && data.keywordIntervalMinutes <= 1440 &&
         data.emailIntervalMinutes is int && data.emailIntervalMinutes >= 5 && data.emailIntervalMinutes <= 1440 &&
-        data.emailsPerBatch is int && data.emailsPerBatch >= 1 && data.emailsPerBatch <= 10 &&
+        data.emailsPerBatch is int && data.emailsPerBatch >= 1 && data.emailsPerBatch <= 100 &&
         data.keywordQueue is list && data.keywordQueue.size() <= 30 &&
         (data.keywordQueue.size() == 0 || (data.keywordQueue[0] is string && data.keywordQueue[0].size() <= 160)) &&
         data.usedKeywords is list && data.usedKeywords.size() <= 40 &&
@@ -108,7 +142,8 @@ service cloud.firestore {
           'sourceEngine', 'status', 'emailSubject', 'emailBody',
           'gmailMessageId', 'gmailThreadId', 'sentAtIso', 'replySnippet',
           'instagramHandle', 'instagramMessage', 'instagramStatus', 'instagramSentAtIso',
-          'facebookHandle', 'facebookMessage', 'facebookStatus', 'facebookSentAtIso', 'facebookPsid',
+          'youtubeChannelUrl', 'youtubeHandle', 'youtubeComment', 'youtubeStatus',
+          'youtubeCommentedAtIso', 'youtubeVideoId', 'youtubeCommentId',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
@@ -123,7 +158,7 @@ service cloud.firestore {
         data.location is string && data.location.size() <= 120 &&
         data.fitReason is string && data.fitReason.size() <= 600 &&
         data.sourceUrl is string && data.sourceUrl.size() <= 400 &&
-        data.sourceEngine in ['tavily', 'exa', 'firecrawl', 'gemini_search', 'gemini_tavily', 'youtube', 'instagram', 'facebook', 'sample'] &&
+        data.sourceEngine in ['tavily', 'exa', 'firecrawl', 'gemini_search', 'gemini_tavily', 'youtube', 'instagram', 'sample'] &&
         data.status in ['discovered', 'drafted', 'queued', 'sent', 'replied', 'bounced', 'archived'] &&
         data.emailSubject is string && data.emailSubject.size() <= 200 &&
         data.emailBody is string && data.emailBody.size() <= 4000 &&
@@ -135,11 +170,50 @@ service cloud.firestore {
         data.instagramMessage is string && data.instagramMessage.size() <= 1000 &&
         data.instagramStatus in ['none', 'drafted', 'sent'] &&
         data.instagramSentAtIso is string && data.instagramSentAtIso.size() <= 40 &&
-        (!('facebookHandle' in data) || (data.facebookHandle is string && data.facebookHandle.size() <= 100)) &&
-        (!('facebookMessage' in data) || (data.facebookMessage is string && data.facebookMessage.size() <= 1000)) &&
-        (!('facebookStatus' in data) || data.facebookStatus in ['none', 'drafted', 'sent']) &&
-        (!('facebookSentAtIso' in data) || (data.facebookSentAtIso is string && data.facebookSentAtIso.size() <= 40)) &&
-        (!('facebookPsid' in data) || (data.facebookPsid is string && data.facebookPsid.size() <= 64)) &&
+        (!('youtubeChannelUrl' in data) || (data.youtubeChannelUrl is string && data.youtubeChannelUrl.size() <= 300)) &&
+        (!('youtubeHandle' in data) || (data.youtubeHandle is string && data.youtubeHandle.size() <= 100)) &&
+        (!('youtubeComment' in data) || (data.youtubeComment is string && data.youtubeComment.size() <= 1000)) &&
+        (!('youtubeStatus' in data) || data.youtubeStatus in ['none', 'drafted', 'commented']) &&
+        (!('youtubeCommentedAtIso' in data) || (data.youtubeCommentedAtIso is string && data.youtubeCommentedAtIso.size() <= 40)) &&
+        (!('youtubeVideoId' in data) || (data.youtubeVideoId is string && data.youtubeVideoId.size() <= 32)) &&
+        (!('youtubeCommentId' in data) || (data.youtubeCommentId is string && data.youtubeCommentId.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Update-safe validation helper allowing untouched legacy fields on pre-existing prospects
+    function isValidProspectUpdate(data, campaignId) {
+      return isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.campaignId) &&
+        data.campaignId == campaignId &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160 &&
+        (!('contactName' in data) || (data.contactName is string && data.contactName.size() <= 120)) &&
+        (!('contactRole' in data) || (data.contactRole is string && data.contactRole.size() <= 120)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('website' in data) || (data.website is string && data.website.size() <= 300)) &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 120)) &&
+        (!('fitReason' in data) || (data.fitReason is string && data.fitReason.size() <= 600)) &&
+        (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 400)) &&
+        (!('sourceEngine' in data) || data.sourceEngine in ['tavily', 'exa', 'firecrawl', 'gemini_search', 'gemini_tavily', 'youtube', 'instagram', 'facebook', 'sample']) &&
+        data.status in ['discovered', 'drafted', 'queued', 'sent', 'replied', 'bounced', 'archived'] &&
+        (!('emailSubject' in data) || (data.emailSubject is string && data.emailSubject.size() <= 200)) &&
+        (!('emailBody' in data) || (data.emailBody is string && data.emailBody.size() <= 4000)) &&
+        (!('gmailMessageId' in data) || (data.gmailMessageId is string && data.gmailMessageId.size() <= 128)) &&
+        (!('gmailThreadId' in data) || (data.gmailThreadId is string && data.gmailThreadId.size() <= 128)) &&
+        (!('sentAtIso' in data) || (data.sentAtIso is string && data.sentAtIso.size() <= 40)) &&
+        (!('replySnippet' in data) || (data.replySnippet is string && data.replySnippet.size() <= 500)) &&
+        (!('instagramHandle' in data) || (data.instagramHandle is string && data.instagramHandle.size() <= 60)) &&
+        (!('instagramMessage' in data) || (data.instagramMessage is string && data.instagramMessage.size() <= 1000)) &&
+        (!('instagramStatus' in data) || data.instagramStatus in ['none', 'drafted', 'sent']) &&
+        (!('instagramSentAtIso' in data) || (data.instagramSentAtIso is string && data.instagramSentAtIso.size() <= 40)) &&
+        (!('youtubeChannelUrl' in data) || (data.youtubeChannelUrl is string && data.youtubeChannelUrl.size() <= 300)) &&
+        (!('youtubeHandle' in data) || (data.youtubeHandle is string && data.youtubeHandle.size() <= 100)) &&
+        (!('youtubeComment' in data) || (data.youtubeComment is string && data.youtubeComment.size() <= 1000)) &&
+        (!('youtubeStatus' in data) || data.youtubeStatus in ['none', 'drafted', 'commented']) &&
+        (!('youtubeCommentedAtIso' in data) || (data.youtubeCommentedAtIso is string && data.youtubeCommentedAtIso.size() <= 40)) &&
+        (!('youtubeVideoId' in data) || (data.youtubeVideoId is string && data.youtubeVideoId.size() <= 32)) &&
+        (!('youtubeCommentId' in data) || (data.youtubeCommentId is string && data.youtubeCommentId.size() <= 128)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -166,7 +240,7 @@ service cloud.firestore {
         data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200 &&
         data.gmailMessageId is string && data.gmailMessageId.size() <= 128 &&
         data.gmailThreadId is string && data.gmailThreadId.size() <= 128 &&
-        data.eventType in ['sent', 'replied', 'failed', 'ig_sent', 'fb_sent'] &&
+        data.eventType in ['sent', 'replied', 'failed', 'ig_sent', 'yt_commented'] &&
         data.note is string && data.note.size() <= 400 &&
         data.createdAt is timestamp;
     }
@@ -257,14 +331,14 @@ service cloud.firestore {
 
       allow update: if isVerifiedUser() &&
         isValidId(campaignId) &&
-        isValidCampaign(incoming()) &&
+        isValidCampaignUpdate(incoming()) &&
         existing().ownerId == request.auth.uid &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'targetAudience', 'offerSummary', 'senderName',
-          'searchProvider', 'autoDraft',
+          'searchProvider', 'autoDraft', 'youtubeCommentStyle',
           'autopilotEnabled', 'keywordIntervalMinutes', 'emailIntervalMinutes',
           'emailsPerBatch', 'keywordQueue', 'usedKeywords',
           'lastKeywordAtIso', 'lastEmailRunAtIso',
@@ -296,7 +370,7 @@ service cloud.firestore {
         allow update: if isVerifiedUser() &&
           isValidId(campaignId) &&
           isValidId(prospectId) &&
-          isValidProspect(incoming(), campaignId) &&
+          isValidProspectUpdate(incoming(), campaignId) &&
           existing().ownerId == request.auth.uid &&
           existing().status != 'archived' &&
           incoming().ownerId == existing().ownerId &&
@@ -310,8 +384,8 @@ service cloud.firestore {
               'website', 'location', 'fitReason', 'emailSubject',
               'emailBody', 'status', 'instagramHandle', 'instagramMessage',
               'instagramStatus', 'instagramSentAtIso',
-              'facebookHandle', 'facebookMessage', 'facebookStatus',
-              'facebookSentAtIso', 'facebookPsid',
+              'youtubeChannelUrl', 'youtubeHandle', 'youtubeComment',
+              'youtubeStatus', 'youtubeCommentedAtIso', 'youtubeVideoId', 'youtubeCommentId',
               'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -321,7 +395,8 @@ service cloud.firestore {
               'instagramStatus', 'instagramSentAtIso', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'facebookStatus', 'facebookSentAtIso', 'facebookPsid', 'updatedAt'
+              'youtubeChannelUrl', 'youtubeHandle', 'youtubeComment',
+              'youtubeStatus', 'youtubeCommentedAtIso', 'youtubeVideoId', 'youtubeCommentId', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'replySnippet', 'updatedAt'

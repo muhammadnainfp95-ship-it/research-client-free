@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import type { SearchProvider } from '../types/agent.ts';
 import { DEFAULT_AUTOMATION_OFFER } from '../utils/outreachLogic.ts';
+import { DEFAULT_YOUTUBE_COMMENT_STYLE } from '../utils/youtubeHelpers.ts';
 
 interface CampaignModalProps {
   open: boolean;
@@ -13,6 +14,7 @@ interface CampaignModalProps {
     senderName: string;
     searchProvider: SearchProvider;
     autoDraft: boolean;
+    youtubeCommentStyle: string;
   }) => Promise<void>;
 }
 
@@ -23,6 +25,7 @@ export function CampaignModal({ open, onClose, onCreate }: CampaignModalProps) {
   const [senderName, setSenderName] = useState('');
   const [searchProvider, setSearchProvider] = useState<SearchProvider>('all');
   const [autoDraft, setAutoDraft] = useState(true);
+  const [youtubeCommentStyle, setYoutubeCommentStyle] = useState(DEFAULT_YOUTUBE_COMMENT_STYLE);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -34,6 +37,7 @@ export function CampaignModal({ open, onClose, onCreate }: CampaignModalProps) {
     setSenderName('');
     setSearchProvider('all');
     setAutoDraft(true);
+    setYoutubeCommentStyle(DEFAULT_YOUTUBE_COMMENT_STYLE);
     setError('');
   }, [open]);
 
@@ -64,11 +68,13 @@ export function CampaignModal({ open, onClose, onCreate }: CampaignModalProps) {
         senderName: senderName.trim(),
         searchProvider,
         autoDraft,
+        youtubeCommentStyle: youtubeCommentStyle.trim() || DEFAULT_YOUTUBE_COMMENT_STYLE,
       });
       setName('');
       setTargetAudience('');
       setOfferSummary(DEFAULT_AUTOMATION_OFFER);
       setSenderName('');
+      setYoutubeCommentStyle(DEFAULT_YOUTUBE_COMMENT_STYLE);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create campaign');
@@ -86,7 +92,7 @@ export function CampaignModal({ open, onClose, onCreate }: CampaignModalProps) {
     >
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="bg-white border border-[#E2DFD7] rounded-xl max-w-lg w-full p-6 space-y-4 shadow-xl"
+        className="bg-white border border-[#E2DFD7] rounded-xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-6 space-y-4 shadow-xl"
       >
         <div className="flex items-center justify-between gap-4">
           <h2 id="new-campaign-title" className="font-display text-lg font-semibold text-[#141517]">
@@ -126,7 +132,7 @@ export function CampaignModal({ open, onClose, onCreate }: CampaignModalProps) {
             type="text"
             value={targetAudience}
             onChange={(e) => setTargetAudience(e.target.value)}
-            placeholder="e.g. Boutique clinics or agencies handling bookings, DMs, and emails manually"
+            placeholder="e.g. Boutique clinics or YouTube creators handling comments, DMs, and emails manually"
             maxLength={300}
             className="w-full h-9 px-3 text-sm bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] focus:bg-white"
           />
@@ -145,6 +151,29 @@ export function CampaignModal({ open, onClose, onCreate }: CampaignModalProps) {
             maxLength={800}
             className="w-full p-3 text-sm bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] focus:bg-white"
           />
+        </div>
+
+        <div className="space-y-1">
+          <label htmlFor="new-camp-yt-style" className="block text-xs font-medium text-zinc-700">
+            YouTube comment style / custom template
+          </label>
+          <textarea
+            id="new-camp-yt-style"
+            rows={2}
+            value={youtubeCommentStyle}
+            onChange={(e) => setYoutubeCommentStyle(e.target.value)}
+            placeholder="Write AI instructions or use tokens like {name}, {company}, {channel}, {video}, {sender}, {offer}"
+            maxLength={500}
+            className="w-full p-2.5 text-xs bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] focus:bg-white leading-relaxed"
+          />
+          <p className="text-[11px] text-zinc-500">
+            Optional tokens: <span className="font-mono">{'{name}'}</span>,{' '}
+            <span className="font-mono">{'{company}'}</span>,{' '}
+            <span className="font-mono">{'{channel}'}</span>,{' '}
+            <span className="font-mono">{'{video}'}</span>,{' '}
+            <span className="font-mono">{'{sender}'}</span>,{' '}
+            <span className="font-mono">{'{offer}'}</span>
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -173,7 +202,7 @@ export function CampaignModal({ open, onClose, onCreate }: CampaignModalProps) {
               onChange={(e) => setSearchProvider(e.target.value as SearchProvider)}
               className="w-full h-9 px-3 text-sm bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E]"
             >
-              <option value="all">All Channels (YT + IG + FB + Web)</option>
+              <option value="all">All Channels (Web + YouTube)</option>
               <option value="web_only">Web Search Only (All Web Engines)</option>
               <option value="exa">Exa Web Search</option>
               <option value="firecrawl">Firecrawl Search &amp; Scrape</option>
@@ -181,7 +210,6 @@ export function CampaignModal({ open, onClose, onCreate }: CampaignModalProps) {
               <option value="tavily">Tavily Web Search</option>
               <option value="gemini_search">Gemini Web Search</option>
               <option value="youtube">YouTube Channels (Free)</option>
-              <option value="instagram">Instagram Influencers (Free)</option>
             </select>
           </div>
         </div>
@@ -193,7 +221,7 @@ export function CampaignModal({ open, onClose, onCreate }: CampaignModalProps) {
             onChange={(e) => setAutoDraft(e.target.checked)}
             className="w-4 h-4 rounded border-zinc-300 text-[#0F766E] focus:ring-[#0F766E]"
           />
-          <span>Auto-draft personalized emails after discovery</span>
+          <span>Auto-draft personalized emails &amp; YouTube comments after discovery</span>
         </label>
 
         {error && (

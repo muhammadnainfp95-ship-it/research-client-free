@@ -1,62 +1,58 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  Check,
-  Copy,
   ExternalLink,
   Globe,
-  Instagram,
   Loader2,
   Mail,
-  MessageCircle,
-  RefreshCw,
+  Search,
   Send,
   Sparkles,
   Trash2,
   X,
+  Youtube,
 } from 'lucide-react';
-import type {
-  FacebookPageSummary,
-  FacebookThreadSummary,
-  Prospect,
-} from '../types/agent.ts';
+import type { Prospect } from '../types/agent.ts';
+import { isValidEmail, toSafeExternalHref } from '../utils/outreachLogic.ts';
 import {
-  buildInstagramDmUrl,
-  buildInstagramProfileUrl,
-  isValidEmail,
-  normalizeInstagramHandle,
-  toSafeExternalHref,
-} from '../utils/outreachLogic.ts';
-import {
-  buildFacebookDmUrl,
-  buildFacebookPageUrl,
-  extractFacebookHandleFromProspect,
-  isValidPsid,
-  normalizeFacebookHandle,
-} from '../utils/facebookHelpers.ts';
+  buildYouTubeChannelVideosUrl,
+  buildYouTubeWatchUrl,
+  extractYouTubeChannelFromProspect,
+  extractYouTubeHandle,
+  extractYouTubeVideoId,
+  hasUnresolvedTemplateTokens,
+  normalizeYouTubeChannelUrl,
+} from '../utils/youtubeHelpers.ts';
 
 interface ProspectDrawerProps {
   prospect: Prospect;
   isDrafting: boolean;
   isEnriching?: boolean;
   isFindingEmail?: boolean;
+  isFindingYouTubeVideo?: boolean;
+  isRegeneratingYouTubeComment?: boolean;
+  isPostingYouTube?: boolean;
+  hasGoogleToken?: boolean;
+  youtubeCommentStyle?: string;
   onClose: () => void;
   onSaveDraft: (updated: Prospect) => Promise<void> | void;
   onGenerateAiDraft: (prospect: Prospect) => Promise<void>;
   onEnrichFromWebsite?: (prospect: Prospect) => Promise<void>;
   onFindEmail?: (prospect: Prospect) => Promise<void>;
   onRequestSend: (prospect: Prospect) => void;
-  onMarkInstagramSent?: (prospect: Prospect) => Promise<void> | void;
-  onMarkFacebookSent?: (prospect: Prospect) => Promise<void> | void;
-  onSendFacebookApi?: (prospect: Prospect, pageId: string, psid: string) => Promise<void>;
-  facebookConnected?: boolean;
-  facebookPages?: FacebookPageSummary[];
-  selectedFacebookPageId?: string;
-  onSelectFacebookPageId?: (pageId: string) => void;
-  facebookThreads?: FacebookThreadSummary[];
-  isLoadingFacebookThreads?: boolean;
-  isSendingFacebookApi?: boolean;
-  onLoadFacebookThreads?: (pageId: string) => Promise<void>;
-  onConnectFacebook?: () => void;
+  onFindLatestYouTubeVideo?: (
+    prospect: Prospect
+  ) => Promise<{ videoId: string; videoUrl: string; videoTitle: string } | null>;
+  onRegenerateYouTubeComment?: (
+    prospect: Prospect,
+    customPrompt: string,
+    videoTitle?: string
+  ) => Promise<string | null>;
+  onPostYouTubeComment?: (
+    prospect: Prospect,
+    videoIdOverride?: string,
+    videoTitle?: string
+  ) => Promise<void>;
+  onConnectGoogle?: () => void;
   onDelete: (prospect: Prospect) => void;
 }
 
@@ -65,105 +61,82 @@ export function ProspectDrawer({
   isDrafting,
   isEnriching = false,
   isFindingEmail = false,
+  isFindingYouTubeVideo = false,
+  isRegeneratingYouTubeComment = false,
+  isPostingYouTube = false,
+  hasGoogleToken = false,
+  youtubeCommentStyle = '',
   onClose,
   onSaveDraft,
   onGenerateAiDraft,
   onEnrichFromWebsite,
   onFindEmail,
   onRequestSend,
-  onMarkInstagramSent,
-  onMarkFacebookSent,
-  onSendFacebookApi,
-  facebookConnected = false,
-  facebookPages = [],
-  selectedFacebookPageId = '',
-  onSelectFacebookPageId,
-  facebookThreads = [],
-  isLoadingFacebookThreads = false,
-  isSendingFacebookApi = false,
-  onLoadFacebookThreads,
-  onConnectFacebook,
+  onFindLatestYouTubeVideo,
+  onRegenerateYouTubeComment,
+  onPostYouTubeComment,
+  onConnectGoogle,
   onDelete,
 }: ProspectDrawerProps) {
-  const resolveInitialTab = (p: Prospect): 'email' | 'instagram' | 'facebook' => {
-    if (!isValidEmail(p.email)) {
-      if (extractFacebookHandleFromProspect(p) || p.facebookPsid || p.sourceEngine === 'facebook') {
-        return 'facebook';
-      }
-      if (normalizeInstagramHandle(p.instagramHandle)) {
-        return 'instagram';
-      }
+  const resolveInitialTab = (p: Prospect): 'email' | 'youtube' => {
+    if (!isValidEmail(p.email) && (extractYouTubeChannelFromProspect(p) || p.sourceEngine === 'youtube')) {
+      return 'youtube';
     }
     return 'email';
   };
 
-  const [channelTab, setChannelTab] = useState<'email' | 'instagram' | 'facebook'>(() =>
+  const [channelTab, setChannelTab] = useState<'email' | 'youtube'>(() =>
     resolveInitialTab(prospect)
   );
   const [contactName, setContactName] = useState(prospect.contactName);
   const [contactRole, setContactRole] = useState(prospect.contactRole);
   const [email, setEmail] = useState(prospect.email);
-  const [instagramHandle, setInstagramHandle] = useState(prospect.instagramHandle);
-  const [facebookHandle, setFacebookHandle] = useState(
-    extractFacebookHandleFromProspect(prospect)
+  const [youtubeChannelUrl, setYoutubeChannelUrl] = useState(
+    extractYouTubeChannelFromProspect(prospect)
   );
-  const [facebookPsid, setFacebookPsid] = useState(prospect.facebookPsid ?? '');
+  const [youtubeVideoInput, setYoutubeVideoInput] = useState(prospect.youtubeVideoId ?? '');
+  const [resolvedVideoTitle, setResolvedVideoTitle] = useState('');
+  const [customYtPrompt, setCustomYtPrompt] = useState('');
   const [emailSubject, setEmailSubject] = useState(prospect.emailSubject);
   const [emailBody, setEmailBody] = useState(prospect.emailBody);
-  const [instagramMessage, setInstagramMessage] = useState(prospect.instagramMessage);
-  const [facebookMessage, setFacebookMessage] = useState(prospect.facebookMessage ?? '');
+  const [youtubeComment, setYoutubeComment] = useState(prospect.youtubeComment ?? '');
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const [copiedIg, setCopiedIg] = useState(false);
-  const [copiedFb, setCopiedFb] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
-
-  // Choose initial tab only when switching to a different prospect ID
   useEffect(() => {
     setChannelTab(resolveInitialTab(prospect));
+    setResolvedVideoTitle('');
+    setCustomYtPrompt('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prospect.id]);
 
-  // Synchronize editable fields when prospect object updates
   useEffect(() => {
     setContactName(prospect.contactName);
     setContactRole(prospect.contactRole);
     setEmail(prospect.email);
-    setInstagramHandle(prospect.instagramHandle);
-    setFacebookHandle(extractFacebookHandleFromProspect(prospect));
-    setFacebookPsid(prospect.facebookPsid ?? '');
+    setYoutubeChannelUrl(extractYouTubeChannelFromProspect(prospect));
+    setYoutubeVideoInput(prospect.youtubeVideoId ?? '');
     setEmailSubject(prospect.emailSubject);
     setEmailBody(prospect.emailBody);
-    setInstagramMessage(prospect.instagramMessage);
-    setFacebookMessage(prospect.facebookMessage ?? '');
+    setYoutubeComment(prospect.youtubeComment ?? '');
     setSaveError('');
-    setCopiedIg(false);
-    setCopiedFb(false);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
   }, [prospect]);
 
   const emailIsValid = isValidEmail(email);
-  const cleanIgHandle = normalizeInstagramHandle(instagramHandle);
-  const igDmUrl = buildInstagramDmUrl(cleanIgHandle);
-  const igProfileUrl = buildInstagramProfileUrl(cleanIgHandle);
 
-  const cleanFbHandle = normalizeFacebookHandle(facebookHandle);
-  const fbDmUrl = buildFacebookDmUrl(cleanFbHandle);
-  const fbPageUrl = buildFacebookPageUrl(cleanFbHandle);
-  const cleanFbPsid = facebookPsid.replace(/\D/g, '');
-  const psidIsValid = isValidPsid(cleanFbPsid);
-  const activeFbPageId = selectedFacebookPageId || facebookPages[0]?.id || '';
+  const normalizedYtChannelUrl =
+    normalizeYouTubeChannelUrl(youtubeChannelUrl) ||
+    normalizeYouTubeChannelUrl(prospect.website) ||
+    normalizeYouTubeChannelUrl(prospect.sourceUrl);
+  const cleanYtHandle =
+    extractYouTubeHandle(normalizedYtChannelUrl || youtubeChannelUrl) ||
+    prospect.youtubeHandle ||
+    '';
+  const resolvedVideoId = extractYouTubeVideoId(youtubeVideoInput);
+  const ytTargetUrl =
+    buildYouTubeWatchUrl(resolvedVideoId) ||
+    buildYouTubeChannelVideosUrl(normalizedYtChannelUrl) ||
+    normalizedYtChannelUrl;
 
   const safeWebsiteHref = toSafeExternalHref(prospect.website);
   const safeSourceHref = toSafeExternalHref(prospect.sourceUrl);
@@ -174,21 +147,10 @@ export function ProspectDrawer({
     Boolean(emailBody.trim()) &&
     prospect.status !== 'archived';
 
-  const canMessageIg =
-    Boolean(cleanIgHandle) &&
-    Boolean(instagramMessage.trim()) &&
-    prospect.status !== 'archived';
-
-  const canMessageFb =
-    (Boolean(cleanFbHandle) || psidIsValid) &&
-    Boolean(facebookMessage.trim()) &&
-    prospect.status !== 'archived';
-
-  const canSendFbApi =
-    facebookConnected &&
-    Boolean(activeFbPageId) &&
-    psidIsValid &&
-    Boolean(facebookMessage.trim()) &&
+  const canPostYouTube =
+    (Boolean(normalizedYtChannelUrl) || Boolean(resolvedVideoId)) &&
+    youtubeComment.trim().length >= 5 &&
+    !hasUnresolvedTemplateTokens(youtubeComment) &&
     prospect.status !== 'archived';
 
   const buildMergedProspect = (nextStatus?: Prospect['status']): Prospect => {
@@ -198,17 +160,13 @@ export function ProspectDrawer({
         ? 'drafted'
         : prospect.status);
 
-    const nextIgStatus =
-      prospect.instagramStatus === 'sent'
-        ? 'sent'
-        : cleanIgHandle && instagramMessage.trim()
-        ? 'drafted'
-        : 'none';
-
-    const nextFbStatus =
-      prospect.facebookStatus === 'sent'
-        ? 'sent'
-        : (cleanFbHandle || cleanFbPsid) && facebookMessage.trim()
+    const trimmedComment = youtubeComment.trim();
+    const nextYtStatus =
+      prospect.youtubeStatus === 'commented'
+        ? 'commented'
+        : (normalizedYtChannelUrl || resolvedVideoId) &&
+          trimmedComment.length >= 5 &&
+          !hasUnresolvedTemplateTokens(trimmedComment)
         ? 'drafted'
         : 'none';
 
@@ -217,16 +175,18 @@ export function ProspectDrawer({
       contactName: contactName.trim(),
       contactRole: contactRole.trim(),
       email: email.trim(),
-      instagramHandle: cleanIgHandle,
-      facebookHandle: cleanFbHandle,
-      facebookPsid: cleanFbPsid,
+      instagramHandle: prospect.instagramHandle,
+      youtubeChannelUrl: normalizedYtChannelUrl,
+      youtubeHandle: cleanYtHandle,
+      youtubeVideoId: resolvedVideoId,
+      youtubeComment: trimmedComment,
+      youtubeStatus: nextYtStatus,
+      youtubeCommentedAtIso: prospect.youtubeCommentedAtIso ?? '',
+      youtubeCommentId: prospect.youtubeCommentId ?? '',
       emailSubject: emailSubject.trim(),
       emailBody: emailBody.trim(),
-      instagramMessage: instagramMessage.trim(),
-      instagramStatus: nextIgStatus,
-      facebookMessage: facebookMessage.trim(),
-      facebookStatus: nextFbStatus,
-      facebookSentAtIso: prospect.facebookSentAtIso ?? '',
+      instagramMessage: prospect.instagramMessage,
+      instagramStatus: prospect.instagramStatus,
       status: targetStatus,
     };
   };
@@ -259,86 +219,45 @@ export function ProspectDrawer({
     }
   };
 
-  const triggerCopyFeedback = (channel: 'ig' | 'fb') => {
-    if (channel === 'ig') {
-      setCopiedIg(true);
-      setCopiedFb(false);
-    } else {
-      setCopiedFb(true);
-      setCopiedIg(false);
-    }
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopiedIg(false);
-      setCopiedFb(false);
-      copyTimerRef.current = null;
-    }, 3000);
-  };
-
-  const handleCopyIgMessage = async () => {
-    if (!instagramMessage.trim()) return;
-    try {
-      await navigator.clipboard.writeText(instagramMessage.trim());
-      triggerCopyFeedback('ig');
-    } catch {
-      // Clipboard may be restricted in some preview contexts
+  const handleFindLatestVideoClick = async () => {
+    if (!onFindLatestYouTubeVideo) return;
+    const merged = buildMergedProspect();
+    setSaveError('');
+    const info = await onFindLatestYouTubeVideo(merged);
+    if (info) {
+      setYoutubeVideoInput(info.videoId);
+      setResolvedVideoTitle(info.videoTitle);
     }
   };
 
-  const handleCopyFbMessage = async () => {
-    if (!facebookMessage.trim()) return;
-    try {
-      await navigator.clipboard.writeText(facebookMessage.trim());
-      triggerCopyFeedback('fb');
-    } catch {
-      // Clipboard may be restricted in some preview contexts
+  const handleCustomizeRegenerateClick = async () => {
+    if (!onRegenerateYouTubeComment) return;
+    const merged = buildMergedProspect();
+    setSaveError('');
+    const regenerated = await onRegenerateYouTubeComment(
+      merged,
+      customYtPrompt.trim(),
+      resolvedVideoTitle || undefined
+    );
+    if (regenerated) {
+      setYoutubeComment(regenerated);
     }
   };
 
-  const handleMarkIgSentClick = async () => {
-    if (!onMarkInstagramSent) return;
+  const handlePostYouTubeClick = async () => {
+    if (!onPostYouTubeComment) return;
     const merged = buildMergedProspect();
     setIsSaving(true);
     setSaveError('');
     try {
       await onSaveDraft(merged);
-      await onMarkInstagramSent(merged);
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Unable to mark Instagram DM sent.');
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleMarkFbSentClick = async () => {
-    if (!onMarkFacebookSent) return;
-    const merged = buildMergedProspect();
-    setIsSaving(true);
-    setSaveError('');
-    try {
-      await onSaveDraft(merged);
-      await onMarkFacebookSent(merged);
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Unable to mark Facebook DM sent.');
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleSendFbApiClick = async () => {
-    if (!onSendFacebookApi || !activeFbPageId || !psidIsValid) return;
-    const merged = buildMergedProspect();
-    setIsSaving(true);
-    setSaveError('');
-    try {
-      await onSaveDraft(merged);
-      await onSendFacebookApi(merged, activeFbPageId, cleanFbPsid);
-    } catch (err) {
-      setSaveError(
-        err instanceof Error ? err.message : 'Unable to send Facebook Messenger message.'
+      await onPostYouTubeComment(
+        merged,
+        resolvedVideoId || undefined,
+        resolvedVideoTitle || undefined
       );
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to post YouTube comment.');
     } finally {
       setIsSaving(false);
     }
@@ -366,53 +285,28 @@ export function ProspectDrawer({
                   className="text-[#0F766E] hover:underline inline-flex items-center gap-1"
                 >
                   <span>
-                    {prospect.website.includes('youtube.com')
-                      ? 'YouTube Channel'
-                      : prospect.website.includes('instagram.com')
-                      ? 'Instagram Profile'
-                      : prospect.website.includes('facebook.com') || prospect.website.includes('fb.com')
-                      ? 'Facebook Page'
-                      : 'Website'}
+                    {prospect.website.includes('youtube.com') ? 'YouTube Channel' : 'Website'}
                   </span>
                   <ExternalLink className="w-3 h-3" aria-hidden="true" />
                 </a>
               </>
             )}
-            {igProfileUrl && (
+            {normalizedYtChannelUrl && !prospect.website.includes('youtube.com') && (
               <>
                 <span aria-hidden="true">·</span>
                 <a
-                  href={igProfileUrl}
+                  href={normalizedYtChannelUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[#0F766E] hover:underline inline-flex items-center gap-1"
+                  className="text-red-600 hover:underline inline-flex items-center gap-1"
                 >
-                  <span>@{cleanIgHandle}</span>
-                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                </a>
-              </>
-            )}
-            {fbPageUrl && !prospect.website.includes('facebook.com') && (
-              <>
-                <span aria-hidden="true">·</span>
-                <a
-                  href={fbPageUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[#1877F2] hover:underline inline-flex items-center gap-1"
-                >
-                  <span>fb/{cleanFbHandle}</span>
+                  <span>{cleanYtHandle || 'YouTube'}</span>
                   <ExternalLink className="w-3 h-3" aria-hidden="true" />
                 </a>
               </>
             )}
             {safeSourceHref &&
-              prospect.sourceUrl.replace(/\/+$/, '') !== prospect.website.replace(/\/+$/, '') &&
-              !(
-                cleanIgHandle &&
-                normalizeInstagramHandle(prospect.sourceUrl) === cleanIgHandle &&
-                prospect.website.includes('instagram.com')
-              ) && (
+              prospect.sourceUrl.replace(/\/+$/, '') !== prospect.website.replace(/\/+$/, '') && (
                 <>
                   <span aria-hidden="true">·</span>
                   <a
@@ -421,18 +315,7 @@ export function ProspectDrawer({
                     rel="noopener noreferrer"
                     className="text-zinc-600 hover:underline"
                   >
-                    {prospect.sourceUrl.includes('youtube.com')
-                      ? 'YouTube Channel'
-                      : prospect.sourceUrl.includes('instagram.com')
-                      ? /\/reel\//i.test(prospect.sourceUrl)
-                        ? 'Instagram Reel'
-                        : /\/(p|tv)\//i.test(prospect.sourceUrl)
-                        ? 'Instagram Post'
-                        : 'Instagram Profile'
-                      : prospect.sourceUrl.includes('facebook.com') ||
-                        prospect.sourceUrl.includes('fb.com')
-                      ? 'Facebook Page'
-                      : 'Source page'}
+                    {prospect.sourceUrl.includes('youtube.com') ? 'YouTube Channel' : 'Source page'}
                   </a>
                 </>
               )}
@@ -531,32 +414,18 @@ export function ProspectDrawer({
         </div>
 
         <div className="space-y-1">
-          <label htmlFor="drawer-instagram-handle" className="block text-xs font-medium text-zinc-700">
-            Instagram handle
+          <label htmlFor="drawer-youtube-channel" className="block text-xs font-medium text-zinc-700">
+            YouTube Channel URL or @handle
           </label>
           <input
-            id="drawer-instagram-handle"
+            id="drawer-youtube-channel"
             type="text"
-            value={instagramHandle}
-            onChange={(e) => setInstagramHandle(e.target.value)}
-            placeholder="@companyhandle"
+            value={youtubeChannelUrl}
+            onChange={(e) => setYoutubeChannelUrl(e.target.value)}
+            placeholder="https://youtube.com/@channelhandle or @channelhandle"
             className="w-full h-9 px-3 text-sm font-mono bg-white border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E]"
           />
         </div>
-      </div>
-
-      <div className="space-y-1">
-        <label htmlFor="drawer-facebook-handle" className="block text-xs font-medium text-zinc-700">
-          Facebook Page slug or URL
-        </label>
-        <input
-          id="drawer-facebook-handle"
-          type="text"
-          value={facebookHandle}
-          onChange={(e) => setFacebookHandle(e.target.value)}
-          placeholder="https://facebook.com/companypage or page slug"
-          className="w-full h-9 px-3 text-sm font-mono bg-white border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E]"
-        />
       </div>
 
       <div className="pt-2 border-t border-[#E2DFD7] space-y-3">
@@ -583,30 +452,16 @@ export function ProspectDrawer({
             <button
               type="button"
               role="tab"
-              aria-selected={channelTab === 'instagram'}
-              onClick={() => setChannelTab('instagram')}
+              aria-selected={channelTab === 'youtube'}
+              onClick={() => setChannelTab('youtube')}
               className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                channelTab === 'instagram'
+                channelTab === 'youtube'
                   ? 'bg-white text-[#141517] shadow-sm border border-[#E2DFD7]'
                   : 'text-zinc-600 hover:text-[#141517]'
               }`}
             >
-              <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>IG DM</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={channelTab === 'facebook'}
-              onClick={() => setChannelTab('facebook')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                channelTab === 'facebook'
-                  ? 'bg-white text-[#141517] shadow-sm border border-[#E2DFD7]'
-                  : 'text-zinc-600 hover:text-[#141517]'
-              }`}
-            >
-              <MessageCircle className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
-              <span>Facebook DM</span>
+              <Youtube className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
+              <span>YouTube Comment</span>
             </button>
           </div>
 
@@ -634,8 +489,8 @@ export function ProspectDrawer({
                   contactName,
                   contactRole,
                   email,
-                  instagramHandle: cleanIgHandle,
-                  facebookHandle: cleanFbHandle,
+                  youtubeChannelUrl: normalizedYtChannelUrl,
+                  youtubeHandle: cleanYtHandle,
                 })
               }
               disabled={isDrafting || isEnriching || isFindingEmail}
@@ -646,7 +501,7 @@ export function ProspectDrawer({
               ) : (
                 <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>{isDrafting ? 'Drafting...' : 'Draft with AI'}</span>
+              <span>{isDrafting ? 'Drafting...' : 'Draft All with AI'}</span>
             </button>
           </div>
         </div>
@@ -688,281 +543,179 @@ export function ProspectDrawer({
               />
             </div>
           </>
-        ) : channelTab === 'instagram' ? (
-          <div className="space-y-3">
-            {!cleanIgHandle && (
-              <p className="text-xs text-amber-700">
-                Add an Instagram handle above (or click Scan Site) to open their DM thread.
-              </p>
-            )}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="drawer-ig-message" className="block text-xs font-medium text-zinc-700">
-                  Instagram DM
-                </label>
-                {prospect.instagramStatus === 'sent' && (
-                  <span className="text-xs font-medium text-emerald-700">
-                    DM marked sent
-                  </span>
-                )}
-              </div>
-              <textarea
-                id="drawer-ig-message"
-                rows={4}
-                value={instagramMessage}
-                onChange={(e) => setInstagramMessage(e.target.value)}
-                placeholder="Write or generate a short, conversational Instagram DM..."
-                maxLength={1000}
-                className="w-full p-3 text-sm bg-white border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] resize-y leading-relaxed"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {igDmUrl ? (
-                <a
-                  href={igDmUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => void handleCopyIgMessage()}
-                  className={`h-9 px-3.5 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                    canMessageIg
-                      ? 'text-white bg-[#0F766E] hover:bg-[#115E59]'
-                      : 'text-[#141517] bg-[#F5F4EF] hover:bg-[#EAE7DF]'
-                  }`}
-                >
-                  {copiedIg ? (
-                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span>{copiedIg ? 'Copied — Opening IG DM' : 'Copy & Open IG DM'}</span>
-                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleCopyIgMessage()}
-                  disabled={!instagramMessage.trim()}
-                  className="h-9 px-3.5 text-xs font-medium text-[#141517] bg-[#F5F4EF] hover:bg-[#EAE7DF] disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{copiedIg ? 'Copied DM' : 'Copy DM'}</span>
-                </button>
-              )}
-
-              {onMarkInstagramSent && (
-                <button
-                  type="button"
-                  onClick={() => void handleMarkIgSentClick()}
-                  disabled={!canMessageIg || isSaving || prospect.instagramStatus === 'sent'}
-                  className="h-9 px-3.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  {prospect.instagramStatus === 'sent' ? 'Sent on Instagram' : 'Mark DM Sent'}
-                </button>
-              )}
-            </div>
-
-            <p className="text-[11px] text-zinc-500 leading-relaxed">
-              Instagram blocks free APIs from auto-sending unsolicited cold DMs. Copy & Open IG DM copies your tailored message and opens their direct thread so you can send in one paste.
-            </p>
-          </div>
         ) : (
           <div className="space-y-3">
-            {!cleanFbHandle && !psidIsValid && (
+            {!normalizedYtChannelUrl && !resolvedVideoId && (
               <p className="text-xs text-amber-700">
-                Add a Facebook Page slug/URL above or link a Page Inbox recipient PSID below.
+                Add a YouTube channel URL/@handle above (or paste a video URL below) to target their latest upload.
               </p>
             )}
 
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="drawer-fb-message" className="block text-xs font-medium text-zinc-700">
-                  Facebook Messenger DM
-                </label>
-                {prospect.facebookStatus === 'sent' && (
-                  <span className="text-xs font-medium text-emerald-700">
-                    Facebook DM sent
-                  </span>
-                )}
-              </div>
-              <textarea
-                id="drawer-fb-message"
-                rows={4}
-                value={facebookMessage}
-                onChange={(e) => setFacebookMessage(e.target.value)}
-                placeholder="Write or generate a short Facebook Messenger message..."
-                maxLength={1000}
-                className="w-full p-3 text-sm bg-white border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] resize-y leading-relaxed"
-              />
-            </div>
-
-            <div className="bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg p-3 space-y-2.5">
+            <div className="bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#141517]">
-                  Direct Page Messenger API
-                </span>
-                {facebookConnected ? (
-                  <span className="text-[11px] font-medium text-emerald-700">
-                    Connected ({facebookPages.length} {facebookPages.length === 1 ? 'Page' : 'Pages'})
-                  </span>
-                ) : (
-                  onConnectFacebook && (
-                    <button
-                      type="button"
-                      onClick={onConnectFacebook}
-                      className="text-xs font-semibold text-[#1877F2] hover:underline"
-                    >
-                      Connect Facebook
-                    </button>
-                  )
+                <label
+                  htmlFor="drawer-yt-video-id"
+                  className="text-xs font-semibold text-[#141517]"
+                >
+                  Target YouTube Video (URL or ID)
+                </label>
+                {onFindLatestYouTubeVideo && normalizedYtChannelUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void handleFindLatestVideoClick()}
+                    disabled={isFindingYouTubeVideo || isPostingYouTube}
+                    className="h-7 px-2.5 text-[11px] font-medium text-[#141517] bg-white hover:bg-[#F5F4EF] border border-[#D6D3CB] rounded-md inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    {isFindingYouTubeVideo ? (
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Search className="w-3 h-3 text-red-600" aria-hidden="true" />
+                    )}
+                    <span>{isFindingYouTubeVideo ? 'Finding...' : 'Find Latest Video'}</span>
+                  </button>
                 )}
               </div>
 
-              {facebookConnected && facebookPages.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label="Sending Facebook Page"
-                    value={activeFbPageId}
-                    onChange={(e) => onSelectFacebookPageId?.(e.target.value)}
-                    className="flex-1 min-w-[160px] h-8 px-2.5 text-xs bg-white border border-[#E2DFD7] rounded-md focus:outline-none focus:border-[#0F766E]"
-                  >
-                    {facebookPages.map((pg) => (
-                      <option key={pg.id} value={pg.id}>
-                        {pg.name}
-                      </option>
-                    ))}
-                  </select>
-                  {onLoadFacebookThreads && (
-                    <button
-                      type="button"
-                      onClick={() => void onLoadFacebookThreads(activeFbPageId)}
-                      disabled={isLoadingFacebookThreads || !activeFbPageId}
-                      className="h-8 px-2.5 text-xs font-medium text-[#141517] bg-white hover:bg-[#F5F4EF] border border-[#D6D3CB] rounded-md inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+              <input
+                id="drawer-yt-video-id"
+                type="text"
+                value={youtubeVideoInput}
+                onChange={(e) => setYoutubeVideoInput(e.target.value)}
+                placeholder="Auto-resolves latest channel video on post, or paste watch URL / ID"
+                maxLength={240}
+                className="w-full h-8 px-2.5 text-xs font-mono bg-white border border-[#E2DFD7] rounded-md focus:outline-none focus:border-[#0F766E]"
+              />
+
+              {(resolvedVideoTitle || resolvedVideoId) && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-600">
+                  <span className="truncate">
+                    {resolvedVideoTitle ? `Video: ${resolvedVideoTitle}` : `Video ID: ${resolvedVideoId}`}
+                  </span>
+                  {resolvedVideoId && (
+                    <a
+                      href={buildYouTubeWatchUrl(resolvedVideoId)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-red-600 hover:underline inline-flex items-center gap-1 shrink-0"
                     >
-                      {isLoadingFacebookThreads ? (
-                        <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                      )}
-                      <span>Load Page Inbox</span>
-                    </button>
+                      <span>Watch</span>
+                      <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
+                    </a>
                   )}
                 </div>
               )}
+            </div>
 
-              {facebookConnected && facebookThreads.length > 0 && (
-                <div className="space-y-1">
-                  <p className="text-[11px] text-zinc-500">
-                    Click a Messenger conversation to link its PSID to {prospect.companyName}:
-                  </p>
-                  <div className="max-h-32 overflow-y-auto divide-y divide-[#E2DFD7] border border-[#E2DFD7] rounded-md bg-white">
-                    {facebookThreads.map((t) => {
-                      const active = cleanFbPsid === t.psid;
-                      return (
-                        <button
-                          key={t.conversationId || t.psid}
-                          type="button"
-                          onClick={() => setFacebookPsid(t.psid)}
-                          className={`w-full text-left px-2.5 py-1.5 text-xs transition-colors ${
-                            active ? 'bg-teal-50 text-[#0F766E]' : 'hover:bg-[#FAF9F5]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium truncate">{t.participantName}</span>
-                            <span className="font-mono text-[10px] text-zinc-400 shrink-0">
-                              {t.psid}
-                            </span>
-                          </div>
-                          {t.snippet && (
-                            <p className="text-[11px] text-zinc-500 truncate">{t.snippet}</p>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="space-y-1.5">
+              <label htmlFor="drawer-yt-custom-prompt" className="block text-xs font-medium text-zinc-700">
+                Customize comment angle / instruction (optional)
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
+                  id="drawer-yt-custom-prompt"
                   type="text"
-                  value={facebookPsid}
-                  onChange={(e) => setFacebookPsid(e.target.value)}
-                  placeholder="Recipient PSID (from inbox)"
-                  aria-label="Facebook Messenger PSID"
-                  maxLength={64}
-                  className="flex-1 min-w-[160px] h-8 px-2.5 text-xs font-mono bg-white border border-[#E2DFD7] rounded-md focus:outline-none focus:border-[#0F766E]"
+                  value={customYtPrompt}
+                  onChange={(e) => setCustomYtPrompt(e.target.value)}
+                  placeholder={
+                    youtubeCommentStyle
+                      ? `Campaign default: ${youtubeCommentStyle.slice(0, 68)}...`
+                      : 'e.g. Mention {video} and ask about their workflow automation setup'
+                  }
+                  maxLength={320}
+                  className="flex-1 h-8 px-2.5 text-xs bg-[#FAF9F5] border border-[#E2DFD7] rounded-md focus:outline-none focus:border-[#0F766E] focus:bg-white"
                 />
-                {onSendFacebookApi && (
+                {onRegenerateYouTubeComment && (
                   <button
                     type="button"
-                    onClick={() => void handleSendFbApiClick()}
-                    disabled={!canSendFbApi || isSendingFacebookApi || isSaving}
-                    className="h-8 px-3 text-xs font-semibold text-white bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 disabled:cursor-not-allowed rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    onClick={() => void handleCustomizeRegenerateClick()}
+                    disabled={
+                      isRegeneratingYouTubeComment ||
+                      isDrafting ||
+                      (!normalizedYtChannelUrl && !prospect.website)
+                    }
+                    className="h-8 px-3 text-xs font-medium text-[#0F766E] bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
-                    {isSendingFacebookApi ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    {isRegeneratingYouTubeComment ? (
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
                     ) : (
-                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                      <Sparkles className="w-3 h-3" aria-hidden="true" />
                     )}
                     <span>
-                      {isSendingFacebookApi ? 'Sending...' : 'Send via Page API'}
+                      {isRegeneratingYouTubeComment
+                        ? 'Customizing...'
+                        : 'Customize & Regenerate'}
                     </span>
                   </button>
                 )}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {fbDmUrl ? (
-                <a
-                  href={fbDmUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => void handleCopyFbMessage()}
-                  className={`h-9 px-3.5 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                    canMessageFb
-                      ? 'text-white bg-[#0F766E] hover:bg-[#115E59]'
-                      : 'text-[#141517] bg-[#F5F4EF] hover:bg-[#EAE7DF]'
-                  }`}
-                >
-                  {copiedFb ? (
-                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span>
-                    {copiedFb ? 'Copied — Opening m.me' : 'Copy & Open Messenger'}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="drawer-yt-comment" className="block text-xs font-medium text-zinc-700">
+                  Customized YouTube Comment
+                </label>
+                {prospect.youtubeStatus === 'commented' && (
+                  <span className="text-xs font-medium text-emerald-700">
+                    Comment posted on YouTube
                   </span>
-                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleCopyFbMessage()}
-                  disabled={!facebookMessage.trim()}
-                  className="h-9 px-3.5 text-xs font-medium text-[#141517] bg-[#F5F4EF] hover:bg-[#EAE7DF] disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{copiedFb ? 'Copied FB DM' : 'Copy FB DM'}</span>
-                </button>
-              )}
-
-              {onMarkFacebookSent && (
-                <button
-                  type="button"
-                  onClick={() => void handleMarkFbSentClick()}
-                  disabled={!canMessageFb || isSaving || prospect.facebookStatus === 'sent'}
-                  className="h-9 px-3.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  {prospect.facebookStatus === 'sent' ? 'Sent on Facebook' : 'Mark FB Sent'}
-                </button>
-              )}
+                )}
+              </div>
+              <textarea
+                id="drawer-yt-comment"
+                rows={4}
+                value={youtubeComment}
+                onChange={(e) => setYoutubeComment(e.target.value)}
+                placeholder="Write or customize your YouTube video comment..."
+                maxLength={1000}
+                className="w-full p-3 text-sm bg-white border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] resize-y leading-relaxed"
+              />
             </div>
 
-            <p className="text-[11px] text-zinc-500 leading-relaxed">
-              Direct Page API messaging sends immediately to any PSID from your connected Page Inbox. For cold discovered facebook.com Pages without prior messages, Copy &amp; Open Messenger launches their m.me thread in one click.
-            </p>
+            {!hasGoogleToken && onConnectGoogle && (
+              <div className="flex items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-900">
+                <span>Connect Google with YouTube permissions to post directly via API.</span>
+                <button
+                  type="button"
+                  onClick={onConnectGoogle}
+                  className="font-semibold text-[#0F766E] hover:underline whitespace-nowrap shrink-0"
+                >
+                  Connect Google
+                </button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {onPostYouTubeComment && (
+                <button
+                  type="button"
+                  onClick={() => void handlePostYouTubeClick()}
+                  disabled={!canPostYouTube || isPostingYouTube || isSaving}
+                  className="h-9 px-3.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  {isPostingYouTube ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isPostingYouTube ? 'Posting Comment...' : 'Post Comment via YouTube'}
+                  </span>
+                </button>
+              )}
+
+              {ytTargetUrl && (
+                <a
+                  href={ytTargetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-9 px-3 text-xs font-medium text-[#141517] bg-[#F5F4EF] hover:bg-[#EAE7DF] border border-[#D6D3CB] rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <span>Watch Video</span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              )}
+            </div>
           </div>
         )}
       </div>

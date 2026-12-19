@@ -1,12 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
-  Check,
   Clock,
-  Copy,
   ExternalLink,
   Loader2,
   Mail,
-  MessageCircle,
   Pause,
   Play,
   Plus,
@@ -15,10 +12,10 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Youtube,
   Zap,
 } from 'lucide-react';
-import type { Campaign, FacebookPageSummary, OutreachLog, Prospect } from '../types/agent.ts';
-import type { FacebookOAuthDiagnostics } from '../lib/facebookAuth.ts';
+import type { Campaign, OutreachLog, Prospect } from '../types/agent.ts';
 import {
   AUTOPILOT_LIMITS,
   formatRemainingDuration,
@@ -26,10 +23,13 @@ import {
   normalizeAutopilotConfig,
 } from '../utils/autopilotLogic.ts';
 import {
-  buildFacebookDmUrl,
-  extractFacebookHandleFromProspect,
-  isValidPsid,
-} from '../utils/facebookHelpers.ts';
+  buildYouTubeChannelVideosUrl,
+  buildYouTubeWatchUrl,
+  DEFAULT_YOUTUBE_COMMENT_STYLE,
+  extractYouTubeChannelFromProspect,
+  extractYouTubeHandle,
+  extractYouTubeVideoId,
+} from '../utils/youtubeHelpers.ts';
 
 interface AutopilotViewProps {
   campaign: Campaign;
@@ -38,23 +38,20 @@ interface AutopilotViewProps {
   isRestoringGmail?: boolean;
   senderEmail: string;
   readyEmailCount: number;
-  facebookConnected?: boolean;
-  facebookUserName?: string;
-  facebookPages?: FacebookPageSummary[];
-  selectedFacebookPageId?: string;
-  readyFacebookProspects?: Prospect[];
-  isConnectingFacebook?: boolean;
-  isSyncingFacebook?: boolean;
-  isSendingFacebookApi?: boolean;
-  facebookDiagnostics?: FacebookOAuthDiagnostics | null;
-  isCheckingFacebookDomain?: boolean;
-  isSyncingFacebookDomain?: boolean;
-  facebookDomainMessage?: string;
+  readyYouTubeProspects: Prospect[];
+  includeYouTubeInAutopilot: boolean;
+  autoPostYouTubeOnTick: boolean;
+  prioritizeFrequentCreators: boolean;
+  isPostingYouTubeBatch?: boolean;
+  postingYouTubeProspectId?: string | null;
   isResearchingKeywords: boolean;
   isRunningCycle: boolean;
   autopilotStatusText: string;
   keywordRationale: string;
   logs: OutreachLog[];
+  onChangeIncludeYouTube: (checked: boolean) => void;
+  onChangeAutoPostYouTube: (checked: boolean) => void;
+  onChangePrioritizeFrequentCreators: (checked: boolean) => void;
   onResearchKeywords: (seedTopic: string, mixDiverse: boolean) => Promise<void>;
   onAddManualKeyword: (keyword: string) => Promise<void>;
   onRemoveKeyword: (keyword: string) => Promise<void>;
@@ -65,18 +62,15 @@ interface AutopilotViewProps {
     emailIntervalMinutes: number;
     emailsPerBatch: number;
     autoDraft: boolean;
+    youtubeCommentStyle: string;
   }) => Promise<void>;
   onRequestArmAutopilot: () => void;
   onPauseAutopilot: () => Promise<void>;
   onRunFullCycleNow: () => Promise<void>;
   onConnectGmail: () => void;
-  onConnectFacebook?: () => void;
-  onSelectFacebookPageId?: (pageId: string) => void;
-  onSyncAndSendFacebook?: () => Promise<void>;
-  onSendFacebookApi?: (prospect: Prospect, pageId: string, psid: string) => Promise<void>;
-  onMarkFacebookSent?: (prospect: Prospect) => Promise<void>;
-  onRefreshFacebookDiagnostics?: () => Promise<void>;
-  onSyncFacebookDomain?: () => Promise<void>;
+  onRunYouTubeBatchNow: () => Promise<void>;
+  onPostSingleYouTubeComment: (prospect: Prospect) => Promise<void>;
+  onRemoveYouTubeComment?: (prospect: Prospect) => Promise<void> | void;
   onInspectProspect?: (prospectId: string) => void;
 }
 
@@ -87,23 +81,20 @@ export function AutopilotView({
   isRestoringGmail = false,
   senderEmail,
   readyEmailCount,
-  facebookConnected = false,
-  facebookUserName = '',
-  facebookPages = [],
-  selectedFacebookPageId = '',
-  readyFacebookProspects = [],
-  isConnectingFacebook = false,
-  isSyncingFacebook = false,
-  isSendingFacebookApi = false,
-  facebookDiagnostics = null,
-  isCheckingFacebookDomain = false,
-  isSyncingFacebookDomain = false,
-  facebookDomainMessage = '',
+  readyYouTubeProspects,
+  includeYouTubeInAutopilot,
+  autoPostYouTubeOnTick,
+  prioritizeFrequentCreators,
+  isPostingYouTubeBatch = false,
+  postingYouTubeProspectId = null,
   isResearchingKeywords,
   isRunningCycle,
   autopilotStatusText,
   keywordRationale,
   logs,
+  onChangeIncludeYouTube,
+  onChangeAutoPostYouTube,
+  onChangePrioritizeFrequentCreators,
   onResearchKeywords,
   onAddManualKeyword,
   onRemoveKeyword,
@@ -114,13 +105,9 @@ export function AutopilotView({
   onPauseAutopilot,
   onRunFullCycleNow,
   onConnectGmail,
-  onConnectFacebook,
-  onSelectFacebookPageId,
-  onSyncAndSendFacebook,
-  onSendFacebookApi,
-  onMarkFacebookSent,
-  onRefreshFacebookDiagnostics,
-  onSyncFacebookDomain,
+  onRunYouTubeBatchNow,
+  onPostSingleYouTubeComment,
+  onRemoveYouTubeComment,
   onInspectProspect,
 }: AutopilotViewProps) {
   const cfg = normalizeAutopilotConfig(campaign);
@@ -132,34 +119,24 @@ export function AutopilotView({
   const [emailInterval, setEmailInterval] = useState(cfg.emailIntervalMinutes);
   const [emailsPerBatch, setEmailsPerBatch] = useState(cfg.emailsPerBatch);
   const [autoDraft, setAutoDraft] = useState(campaign.autoDraft);
+  const [youtubeCommentStyle, setYoutubeCommentStyle] = useState(
+    campaign.youtubeCommentStyle || DEFAULT_YOUTUBE_COMMENT_STYLE
+  );
   const [isSavingSchedule, setIsSavingSchedule] = useState(false);
   const [scheduleNotice, setScheduleNotice] = useState('');
   const [scheduleError, setScheduleError] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [copiedFbId, setCopiedFbId] = useState<string | null>(null);
-  const [copiedMetaField, setCopiedMetaField] = useState<string | null>(null);
-
-  const copyMetaValue = (field: string, value: string) => {
-    if (!value || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(value).catch(() => {});
-    setCopiedMetaField(field);
-    window.setTimeout(() => setCopiedMetaField((prev) => (prev === field ? null : prev)), 1800);
-  };
-
-  const activeFbPageId = selectedFacebookPageId || facebookPages[0]?.id || '';
-  const activeFbPage = facebookPages.find((p) => p.id === activeFbPageId);
-  const psidReadyCount = readyFacebookProspects.filter((p) =>
-    isValidPsid(p.facebookPsid ?? '')
-  ).length;
 
   useEffect(() => {
     setKeywordInterval(cfg.keywordIntervalMinutes);
     setEmailInterval(cfg.emailIntervalMinutes);
     setEmailsPerBatch(cfg.emailsPerBatch);
     setAutoDraft(campaign.autoDraft);
+    setYoutubeCommentStyle(campaign.youtubeCommentStyle || DEFAULT_YOUTUBE_COMMENT_STYLE);
   }, [
     campaign.id,
     campaign.autoDraft,
+    campaign.youtubeCommentStyle,
     cfg.keywordIntervalMinutes,
     cfg.emailIntervalMinutes,
     cfg.emailsPerBatch,
@@ -202,8 +179,9 @@ export function AutopilotView({
         emailIntervalMinutes: emailInterval,
         emailsPerBatch,
         autoDraft,
+        youtubeCommentStyle: youtubeCommentStyle.trim() || DEFAULT_YOUTUBE_COMMENT_STYLE,
       });
-      setScheduleNotice('Schedule cadence saved.');
+      setScheduleNotice('Schedule & YouTube comment style saved.');
     } catch (err) {
       setScheduleError(err instanceof Error ? err.message : 'Unable to save schedule.');
     } finally {
@@ -230,11 +208,19 @@ export function AutopilotView({
                 aria-hidden="true"
               />
               <h2 className="font-display text-lg font-semibold text-[#141517]">
-                Autonomous Web, Facebook &amp; Email Scheduler
+                Autonomous Web, YouTube &amp; Email Scheduler
               </h2>
             </div>
             <p className="text-xs sm:text-sm text-zinc-600 max-w-2xl leading-relaxed">
-              Autopilot runs in <span className="font-semibold text-[#141517]">Web Search + Facebook + Email</span> mode: Gemini rotates niches every {cfg.keywordIntervalMinutes}m across web engines and Facebook Pages, drafts outreach emails &amp; Messenger DMs, and dispatches scheduled Gmail &amp; Page API messages automatically.
+              Autopilot runs in{' '}
+              <span className="font-semibold text-[#141517]">
+                {includeYouTubeInAutopilot
+                  ? 'Web Search + YouTube Channels + Email'
+                  : 'Web Search & Email Only'}
+              </span>{' '}
+              mode: Gemini rotates niches every {cfg.keywordIntervalMinutes}m, discovers businesses and
+              YouTube channels, drafts personalized emails + custom comments, and posts on your
+              schedule.
             </p>
           </div>
 
@@ -289,7 +275,8 @@ export function AutopilotView({
               {cfg.autopilotEnabled ? 'Armed & Scheduled' : 'Standby'}
             </p>
             <p className="text-[11px] text-zinc-500 truncate">
-              {autopilotStatusText || (cfg.autopilotEnabled ? 'Monitoring timers' : 'Click Arm Autopilot to start')}
+              {autopilotStatusText ||
+                (cfg.autopilotEnabled ? 'Monitoring timers' : 'Click Arm Autopilot to start')}
             </p>
           </div>
 
@@ -313,59 +300,42 @@ export function AutopilotView({
             </p>
             <p className="font-mono text-base font-semibold text-[#141517] tabular-nums">
               {cfg.autopilotEnabled
-                ? hasGmailToken || (facebookConnected && Boolean(activeFbPageId))
+                ? hasGmailToken
                   ? formatRemainingDuration(emailRemainingMs)
                   : 'Auth paused'
+                : cfg.emailsPerBatch >= 100
+                ? `All at once / ${cfg.emailIntervalMinutes}m`
                 : `Up to ${cfg.emailsPerBatch} / ${cfg.emailIntervalMinutes}m`}
             </p>
             <p className="text-[11px] text-zinc-500 font-mono truncate">
-              {readyEmailCount} email · {readyFacebookProspects.length} FB ready
+              {readyEmailCount} email · {readyYouTubeProspects.length} YT ready
             </p>
           </div>
 
           <div className="bg-[#FAF9F5] p-4 space-y-1">
             <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-              Channels &amp; Auth
+              Google (Gmail &amp; YouTube)
             </p>
             <div className="text-[11px] text-zinc-600 truncate">
               {hasGmailToken ? (
                 <span className="text-emerald-700 font-medium">
-                  Gmail: {senderEmail || 'Connected'}
+                  Connected: {senderEmail || 'Google Ready'}
                 </span>
               ) : isRestoringGmail ? (
-                <span className="text-teal-700 font-medium">
-                  Restoring Gmail session...
-                </span>
+                <span className="text-teal-700 font-medium">Restoring Google session...</span>
               ) : (
                 <button
                   type="button"
                   onClick={onConnectGmail}
                   className="text-teal-700 hover:underline font-medium"
                 >
-                  Connect Gmail for auto-send
+                  Connect Google (Gmail &amp; YouTube)
                 </button>
               )}
             </div>
-            <div className="text-[11px] text-zinc-600 truncate">
-              {facebookConnected ? (
-                <span className="text-[#1877F2] font-medium">
-                  FB: {activeFbPage?.name || facebookUserName || 'Connected'}
-                </span>
-              ) : onConnectFacebook ? (
-                <button
-                  type="button"
-                  onClick={onConnectFacebook}
-                  disabled={isConnectingFacebook}
-                  className="text-[#1877F2] hover:underline font-medium disabled:opacity-50"
-                >
-                  {isConnectingFacebook ? 'Connecting Facebook...' : 'Connect Facebook Page'}
-                </button>
-              ) : (
-                <span className="text-zinc-500">
-                  Gemini: {geminiConfigured ? 'Ready' : 'Missing Secret'}
-                </span>
-              )}
-            </div>
+            <p className="text-[11px] text-zinc-500 truncate">
+              Gemini: {geminiConfigured ? 'Ready' : 'Missing Secret'}
+            </p>
           </div>
         </div>
       </section>
@@ -382,7 +352,7 @@ export function AutopilotView({
                 Gemini Keyword Research Queue
               </h3>
               <p className="text-xs text-zinc-600 mt-0.5">
-                Auto-refills with Gemini when empty. Each scheduled tick pops the top keyword, searches official websites &amp; Facebook Pages (no YouTube/IG), and drafts both email + Facebook DM.
+                Auto-refills with Gemini when empty. Each scheduled tick pops the top keyword, searches official websites{includeYouTubeInAutopilot ? ' & YouTube channels' : ''}, and drafts emails{includeYouTubeInAutopilot ? ' + custom YouTube comments' : ''}.
               </p>
             </div>
             {cfg.keywordQueue.length > 0 && (
@@ -411,7 +381,7 @@ export function AutopilotView({
                   type="text"
                   value={seedTopic}
                   onChange={(e) => setSeedTopic(e.target.value)}
-                  placeholder="Optional niche focus (leave blank for mixed B2B industries: clinics, SaaS, Shopify, agencies...)"
+                  placeholder="Optional niche focus (leave blank for mixed B2B industries & creators...)"
                   maxLength={160}
                   className="w-full h-10 pl-9 pr-3 text-sm bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] focus:bg-white"
                 />
@@ -442,7 +412,7 @@ export function AutopilotView({
                 className="w-3.5 h-3.5 rounded border-[#D6D3CB] text-[#0F766E] focus:ring-teal-700/20"
               />
               <span>
-                Mix diverse industries across niches (not just coffee or the current campaign ICP)
+                Mix diverse industries across varied business niches &amp; creators
               </span>
             </label>
             {keywordRationale && (
@@ -479,7 +449,7 @@ export function AutopilotView({
             <div className="bg-[#FAF9F5] border border-dashed border-[#D6D3CB] rounded-lg p-6 text-center space-y-1.5">
               <p className="text-sm font-semibold text-[#141517]">Keyword queue is empty</p>
               <p className="text-xs text-zinc-600 max-w-md mx-auto">
-                Click <span className="font-semibold">Research Keywords (Gemini)</span> to generate 8 fresh niches, or arm Autopilot and Gemini will research keywords automatically on the first hourly tick.
+                Click <span className="font-semibold">Research Keywords (Gemini)</span> to generate 8 fresh niches, or arm Autopilot and Gemini will research keywords automatically on the first scheduled tick.
               </p>
             </div>
           ) : (
@@ -543,7 +513,7 @@ export function AutopilotView({
           )}
         </section>
 
-        {/* Right: Schedule Configuration + Recent Ledger */}
+        {/* Right: Schedule Configuration + YouTube Comment Queue + Recent Ledger */}
         <div className="lg:col-span-5 space-y-6">
           <form
             onSubmit={(e) => void handleSaveScheduleSubmit(e)}
@@ -552,7 +522,7 @@ export function AutopilotView({
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-teal-700" aria-hidden="true" />
               <h3 className="font-display text-base font-semibold text-[#141517]">
-                Cadence &amp; Send Caps
+                Cadence, Channels &amp; Custom Comments
               </h3>
             </div>
 
@@ -569,9 +539,10 @@ export function AutopilotView({
                 onChange={(e) => setKeywordInterval(Number(e.target.value))}
                 className="w-full h-9 px-3 text-sm bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E]"
               >
+                <option value={5}>Every 5 minutes (Default)</option>
                 <option value={15}>Every 15 minutes</option>
                 <option value={30}>Every 30 minutes</option>
-                <option value={60}>Every 1 hour (Hourly default)</option>
+                <option value={60}>Every 1 hour</option>
                 <option value={120}>Every 2 hours</option>
                 <option value={240}>Every 4 hours</option>
               </select>
@@ -583,7 +554,7 @@ export function AutopilotView({
                   htmlFor="autopilot-email-interval"
                   className="block text-xs font-medium text-zinc-700"
                 >
-                  Gmail send schedule
+                  Outreach send schedule
                 </label>
                 <select
                   id="autopilot-email-interval"
@@ -591,6 +562,7 @@ export function AutopilotView({
                   onChange={(e) => setEmailInterval(Number(e.target.value))}
                   className="w-full h-9 px-3 text-sm bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E]"
                 >
+                  <option value={5}>Every 5 min (Default)</option>
                   <option value={15}>Every 15 min</option>
                   <option value={30}>Every 30 min</option>
                   <option value={60}>Every 1 hour</option>
@@ -603,7 +575,7 @@ export function AutopilotView({
                   htmlFor="autopilot-batch-cap"
                   className="block text-xs font-medium text-zinc-700"
                 >
-                  Emails per scheduled run
+                  Max sends per scheduled run
                 </label>
                 <select
                   id="autopilot-batch-cap"
@@ -611,26 +583,93 @@ export function AutopilotView({
                   onChange={(e) => setEmailsPerBatch(Number(e.target.value))}
                   className="w-full h-9 px-3 text-sm bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E]"
                 >
-                  {[1, 2, 3, 4, 5, 8, 10].map((n) => (
+                  <option value={100}>All at once (Up to 100)</option>
+                  {[1, 2, 5, 10, 25, 50].map((n) => (
                     <option key={n} value={n}>
-                      Up to {n} {n === 1 ? 'email' : 'emails'}
+                      Up to {n} per channel
                     </option>
                   ))}
                 </select>
               </div>
             </div>
 
-            <label className="inline-flex items-start gap-2 text-xs text-zinc-700 cursor-pointer pt-1">
-              <input
-                type="checkbox"
-                checked={autoDraft}
-                onChange={(e) => setAutoDraft(e.target.checked)}
-                className="mt-0.5 w-4 h-4 rounded border-zinc-300 text-[#0F766E] focus:ring-[#0F766E]"
+            <div className="space-y-2 pt-1">
+              <label className="flex items-start gap-2 text-xs text-zinc-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeYouTubeInAutopilot}
+                  onChange={(e) => onChangeIncludeYouTube(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-zinc-300 text-[#0F766E] focus:ring-[#0F766E]"
+                />
+                <span>
+                  Discover <span className="font-semibold">YouTube channels</span> alongside websites
+                  during Autopilot keyword runs
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2 text-xs text-zinc-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoPostYouTubeOnTick}
+                  onChange={(e) => onChangeAutoPostYouTube(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-zinc-300 text-[#0F766E] focus:ring-[#0F766E]"
+                />
+                <span>
+                  Automatically post custom YouTube comments on latest videos for every lead with a
+                  YouTube channel
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2 text-xs text-zinc-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={prioritizeFrequentCreators}
+                  onChange={(e) => onChangePrioritizeFrequentCreators(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-zinc-300 text-[#0F766E] focus:ring-[#0F766E]"
+                />
+                <span>
+                  Target creators who <span className="font-semibold">frequently upload videos</span> (prioritizes weekly+ YouTube channels &amp; skips inactive channels)
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2 text-xs text-zinc-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoDraft}
+                  onChange={(e) => setAutoDraft(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-zinc-300 text-[#0F766E] focus:ring-[#0F766E]"
+                />
+                <span>
+                  Auto-draft personalized emails &amp; customized YouTube comments after each search
+                </span>
+              </label>
+            </div>
+
+            <div className="space-y-1.5 pt-1">
+              <label
+                htmlFor="autopilot-yt-style"
+                className="block text-xs font-medium text-zinc-700"
+              >
+                YouTube comment customization prompt or template
+              </label>
+              <textarea
+                id="autopilot-yt-style"
+                rows={3}
+                value={youtubeCommentStyle}
+                onChange={(e) => setYoutubeCommentStyle(e.target.value)}
+                placeholder="Instructions or tokens: {name}, {company}, {channel}, {video}, {sender}, {offer}"
+                maxLength={500}
+                className="w-full p-2.5 text-xs bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] focus:bg-white leading-relaxed"
               />
-              <span>
-                Auto-draft personalized outreach email &amp; Facebook Messenger DM after each scheduled search
-              </span>
-            </label>
+              <p className="text-[11px] text-zinc-500">
+                Supports AI directives or tokens:{' '}
+                <span className="font-mono">{'{name}'}</span>,{' '}
+                <span className="font-mono">{'{channel}'}</span>,{' '}
+                <span className="font-mono">{'{video}'}</span>,{' '}
+                <span className="font-mono">{'{sender}'}</span>,{' '}
+                <span className="font-mono">{'{offer}'}</span>
+              </p>
+            </div>
 
             <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#E2DFD7]">
               <span className={`text-xs ${scheduleError ? 'text-red-700' : 'text-teal-800'}`}>
@@ -646,199 +685,67 @@ export function AutopilotView({
             </div>
           </form>
 
-          {/* Facebook Messenger Autopilot Queue */}
+          {/* YouTube Channel Comment Queue */}
           <section
-            aria-label="Autopilot Facebook Messenger queue"
+            aria-label="Autopilot YouTube comment queue"
             className="bg-white border border-[#E2DFD7] rounded-xl p-5 space-y-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <MessageCircle className="w-4 h-4 text-[#1877F2]" aria-hidden="true" />
+                <Youtube className="w-4 h-4 text-red-600" aria-hidden="true" />
                 <h3 className="font-display text-sm font-semibold text-[#141517]">
-                  Facebook Messenger Queue ({readyFacebookProspects.length})
+                  YouTube Comment Queue ({readyYouTubeProspects.length})
                 </h3>
               </div>
-              {facebookConnected && facebookPages.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label="Autopilot sending Facebook Page"
-                    value={activeFbPageId}
-                    onChange={(e) => onSelectFacebookPageId?.(e.target.value)}
-                    className="h-8 px-2 text-xs bg-[#FAF9F5] border border-[#E2DFD7] rounded-md max-w-[160px]"
-                  >
-                    {facebookPages.map((pg) => (
-                      <option key={pg.id} value={pg.id}>
-                        {pg.name}
-                      </option>
-                    ))}
-                  </select>
-                  {onSyncAndSendFacebook && (
-                    <button
-                      type="button"
-                      onClick={() => void onSyncAndSendFacebook()}
-                      disabled={isSyncingFacebook || isSendingFacebookApi || !activeFbPageId}
-                      className="h-8 px-2.5 text-xs font-semibold text-white bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      {isSyncingFacebook || isSendingFacebookApi ? (
-                        <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Send className="w-3 h-3" aria-hidden="true" />
-                      )}
-                      <span>Sync &amp; Auto-Send ({psidReadyCount})</span>
-                    </button>
+
+              {hasGmailToken ? (
+                <button
+                  type="button"
+                  onClick={() => void onRunYouTubeBatchNow()}
+                  disabled={
+                    isPostingYouTubeBatch ||
+                    isRunningCycle ||
+                    readyYouTubeProspects.length === 0
+                  }
+                  className="h-8 px-3 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  {isPostingYouTubeBatch ? (
+                    <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Send className="w-3 h-3" aria-hidden="true" />
                   )}
-                </div>
+                  <span>
+                    {isPostingYouTubeBatch
+                      ? 'Posting All Comments...'
+                      : `Post All Comments (${readyYouTubeProspects.length})`}
+                  </span>
+                </button>
               ) : (
-                onConnectFacebook && (
-                  <button
-                    type="button"
-                    onClick={onConnectFacebook}
-                    disabled={isConnectingFacebook}
-                    className="h-8 px-3 text-xs font-semibold text-white bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 rounded-md whitespace-nowrap shrink-0"
-                  >
-                    {isConnectingFacebook ? 'Connecting...' : 'Connect Facebook'}
-                  </button>
-                )
+                <button
+                  type="button"
+                  onClick={onConnectGmail}
+                  className="h-8 px-3 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-md whitespace-nowrap shrink-0"
+                >
+                  Connect Google for YouTube
+                </button>
               )}
             </div>
 
-            {!facebookConnected && facebookDiagnostics?.configured && (
-              <div className="bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg p-3 space-y-2 text-[11px]">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-[#141517]">
-                    Meta App #{facebookDiagnostics.appId}
-                    {facebookDiagnostics.appName ? ` (${facebookDiagnostics.appName})` : ''}
-                  </span>
-                  <span
-                    className={`font-semibold px-1.5 py-0.5 rounded border ${
-                      facebookDiagnostics.domainRegistered === true
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        : facebookDiagnostics.domainRegistered === false
-                        ? 'bg-amber-50 text-amber-800 border-amber-200'
-                        : 'bg-zinc-100 text-zinc-700 border-zinc-200'
-                    }`}
-                  >
-                    {facebookDiagnostics.domainRegistered === true
-                      ? 'App Domain Saved'
-                      : facebookDiagnostics.domainRegistered === false
-                      ? 'App Domain Missing in Meta'
-                      : 'Verify in Meta'}
-                  </span>
-                </div>
-
-                {facebookDiagnostics.domainRegistered === false && (
-                  <p className="text-amber-900 leading-relaxed">
-                    Meta currently reports{' '}
-                    <span className="font-mono">
-                      {facebookDiagnostics.metaAppDomains.length > 0
-                        ? facebookDiagnostics.metaAppDomains.join(', ')
-                        : '(empty)'}
-                    </span>{' '}
-                    in App Domains. Copy the values below into Meta App Dashboard (press Enter after pasting in App Domains, and add Platform → Website first), or enable{' '}
-                    <span className="font-semibold">Allow API Access to app settings</span> under{' '}
-                    <span className="font-semibold">App settings → Advanced → Security</span> and click Sync.
-                  </p>
-                )}
-
-                {facebookDiagnostics.graphCheckError && (
-                  <p className="text-zinc-600 leading-relaxed">
-                    Meta check: {facebookDiagnostics.graphCheckError}
-                  </p>
-                )}
-
-                <div className="space-y-1.5">
-                  {[
-                    {
-                      key: 'domain',
-                      label: 'App Domain (Basic)',
-                      value: facebookDiagnostics.expectedDomain,
-                    },
-                    {
-                      key: 'site',
-                      label: 'Website Site URL',
-                      value: facebookDiagnostics.siteUrl,
-                    },
-                    {
-                      key: 'callback',
-                      label: 'Valid OAuth Redirect URI',
-                      value: facebookDiagnostics.oauthCallbackUri,
-                    },
-                  ]
-                    .filter((item) => Boolean(item.value))
-                    .map((item) => (
-                      <div key={item.key} className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="text-zinc-500 block text-[10px]">{item.label}</span>
-                          <span className="font-mono text-[10px] text-[#141517] break-all">
-                            {item.value}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => copyMetaValue(item.key, item.value)}
-                          className="h-6 px-2 text-[10px] font-medium text-[#141517] bg-white hover:bg-[#EFECE4] border border-[#D6D3CB] rounded inline-flex items-center gap-1 shrink-0"
-                        >
-                          {copiedMetaField === item.key ? (
-                            <Check className="w-2.5 h-2.5 text-emerald-700" aria-hidden="true" />
-                          ) : (
-                            <Copy className="w-2.5 h-2.5" aria-hidden="true" />
-                          )}
-                          <span>{copiedMetaField === item.key ? 'Copied' : 'Copy'}</span>
-                        </button>
-                      </div>
-                    ))}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {onSyncFacebookDomain && facebookDiagnostics.domainRegistered !== true && (
-                    <button
-                      type="button"
-                      onClick={() => void onSyncFacebookDomain()}
-                      disabled={isSyncingFacebookDomain}
-                      className="h-7 px-2.5 text-[11px] font-semibold text-white bg-[#141517] hover:bg-zinc-800 disabled:opacity-50 rounded inline-flex items-center gap-1.5"
-                    >
-                      {isSyncingFacebookDomain && (
-                        <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                      )}
-                      <span>Sync App Domain via Meta API</span>
-                    </button>
-                  )}
-                  {onRefreshFacebookDiagnostics && (
-                    <button
-                      type="button"
-                      onClick={() => void onRefreshFacebookDiagnostics()}
-                      disabled={isCheckingFacebookDomain}
-                      className="h-7 px-2.5 text-[11px] font-medium text-[#141517] bg-white hover:bg-[#F5F4EF] border border-[#D6D3CB] rounded inline-flex items-center gap-1 disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        className={`w-3 h-3 ${isCheckingFacebookDomain ? 'animate-spin' : ''}`}
-                        aria-hidden="true"
-                      />
-                      <span>Re-check Meta</span>
-                    </button>
-                  )}
-                </div>
-
-                {facebookDomainMessage && (
-                  <p className="text-[11px] text-teal-900 bg-teal-50/70 border border-teal-200 rounded px-2.5 py-1.5 leading-relaxed">
-                    {facebookDomainMessage}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {readyFacebookProspects.length === 0 ? (
+            {readyYouTubeProspects.length === 0 ? (
               <p className="text-xs text-zinc-500 leading-relaxed">
-                Prospects with a Facebook Page or PSID and a drafted Messenger DM will appear here. Run a cycle above to discover web &amp; Facebook leads.
+                Every prospect with a YouTube channel and drafted comment appears here. Run a discovery cycle above to populate YouTube &amp; web leads automatically.
               </p>
             ) : (
-              <div className="divide-y divide-[#E2DFD7] border border-[#E2DFD7] rounded-lg max-h-[260px] overflow-y-auto">
-                {readyFacebookProspects.map((p) => {
-                  const fbHandle = extractFacebookHandleFromProspect(p);
-                  const cleanPsid = (p.facebookPsid ?? '').replace(/\D/g, '');
-                  const hasPsid = isValidPsid(cleanPsid);
-                  const dmUrl = buildFacebookDmUrl(fbHandle);
-                  const canApiSend = facebookConnected && Boolean(activeFbPageId) && hasPsid;
+              <div className="divide-y divide-[#E2DFD7] border border-[#E2DFD7] rounded-lg max-h-[280px] overflow-y-auto">
+                {readyYouTubeProspects.map((p) => {
+                  const ytChannelUrl = extractYouTubeChannelFromProspect(p);
+                  const ytHandle = p.youtubeHandle || extractYouTubeHandle(ytChannelUrl);
+                  const videoId = extractYouTubeVideoId(p.youtubeVideoId ?? '');
+                  const openUrl =
+                    buildYouTubeWatchUrl(videoId) ||
+                    buildYouTubeChannelVideosUrl(ytChannelUrl) ||
+                    ytChannelUrl;
+                  const isThisPosting = postingYouTubeProspectId === p.id;
                   return (
                     <div key={p.id} className="p-3 space-y-1.5 hover:bg-[#FAF9F5]">
                       <div className="flex items-center justify-between gap-2">
@@ -851,68 +758,55 @@ export function AutopilotView({
                             {p.companyName}
                           </button>
                           <p className="text-[11px] font-mono text-zinc-500 truncate">
-                            {fbHandle ? `fb/${fbHandle}` : ''}
-                            {fbHandle && hasPsid ? ' · ' : ''}
-                            {hasPsid ? `PSID ${cleanPsid}` : ''}
+                            {ytHandle || ytChannelUrl}
+                            {videoId ? ` · video ${videoId}` : ' · latest video'}
                           </p>
                         </div>
-                        <span
-                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                            hasPsid
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-blue-50 text-[#1877F2] border border-blue-200'
-                          }`}
-                        >
-                          {hasPsid ? 'Page API' : 'm.me'}
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 shrink-0">
+                          YT Draft
                         </span>
                       </div>
 
                       <p className="text-[11px] text-zinc-600 line-clamp-2 leading-relaxed">
-                        {p.facebookMessage}
+                        {p.youtubeComment}
                       </p>
 
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                        {canApiSend && onSendFacebookApi && (
+                        {hasGmailToken && (
                           <button
                             type="button"
-                            onClick={() => void onSendFacebookApi(p, activeFbPageId, cleanPsid)}
-                            disabled={isSendingFacebookApi}
-                            className="h-7 px-2.5 text-[11px] font-semibold text-white bg-[#1877F2] hover:bg-[#166FE5] rounded inline-flex items-center gap-1 disabled:opacity-50"
+                            onClick={() => void onPostSingleYouTubeComment(p)}
+                            disabled={isThisPosting || isPostingYouTubeBatch}
+                            className="h-7 px-2.5 text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 rounded inline-flex items-center gap-1 disabled:opacity-50"
                           >
-                            <Send className="w-3 h-3" aria-hidden="true" />
-                            <span>Send via API</span>
+                            {isThisPosting ? (
+                              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Send className="w-3 h-3" aria-hidden="true" />
+                            )}
+                            <span>{isThisPosting ? 'Posting...' : 'Post Comment'}</span>
                           </button>
                         )}
-                        {dmUrl && (
+                        {openUrl && (
                           <a
-                            href={dmUrl}
+                            href={openUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            onClick={() => {
-                              const msg = (p.facebookMessage ?? '').trim();
-                              if (msg && navigator.clipboard) {
-                                void navigator.clipboard.writeText(msg).catch(() => {});
-                                setCopiedFbId(p.id);
-                                window.setTimeout(() => setCopiedFbId(null), 2000);
-                              }
-                            }}
                             className="h-7 px-2.5 text-[11px] font-medium text-[#141517] bg-white hover:bg-[#F5F4EF] border border-[#D6D3CB] rounded inline-flex items-center gap-1"
                           >
-                            {copiedFbId === p.id ? (
-                              <Check className="w-3 h-3 text-emerald-700" aria-hidden="true" />
-                            ) : (
-                              <ExternalLink className="w-3 h-3 text-[#1877F2]" aria-hidden="true" />
-                            )}
-                            <span>{copiedFbId === p.id ? 'Copied & Open' : 'Copy & Open m.me'}</span>
+                            <ExternalLink className="w-3 h-3 text-red-600" aria-hidden="true" />
+                            <span>Watch</span>
                           </a>
                         )}
-                        {onMarkFacebookSent && (
+                        {onRemoveYouTubeComment && (
                           <button
                             type="button"
-                            onClick={() => void onMarkFacebookSent(p)}
-                            className="h-7 px-2.5 text-[11px] font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded"
+                            onClick={() => void onRemoveYouTubeComment(p)}
+                            aria-label={`Remove YouTube comment for ${p.companyName}`}
+                            className="h-7 px-2.5 text-[11px] font-medium text-zinc-600 hover:text-red-700 bg-white hover:bg-red-50 border border-[#D6D3CB] rounded inline-flex items-center gap-1"
                           >
-                            Mark Sent
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
+                            <span>Remove</span>
                           </button>
                         )}
                       </div>
@@ -932,7 +826,7 @@ export function AutopilotView({
             </div>
             {recentAutoLogs.length === 0 ? (
               <p className="text-xs text-zinc-500 leading-relaxed">
-                Scheduled sends and replies will appear here as Autopilot runs.
+                Scheduled emails and YouTube comments will appear here as Autopilot runs.
               </p>
             ) : (
               <div className="divide-y divide-[#E2DFD7] text-xs">

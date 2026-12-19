@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Mail, MessageCircle, PauseCircle, Play, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { Mail, PauseCircle, Play, ShieldCheck, Sparkles, X, Youtube } from 'lucide-react';
 import type { Campaign } from '../types/agent.ts';
 import { normalizeAutopilotConfig } from '../utils/autopilotLogic.ts';
 
@@ -9,9 +9,9 @@ interface AutopilotConfirmModalProps {
   senderEmail: string;
   hasGmailToken: boolean;
   readyEmailCount: number;
-  facebookConnected?: boolean;
-  facebookPageName?: string;
-  readyFacebookCount?: number;
+  readyYouTubeCount: number;
+  includeYouTubeInAutopilot?: boolean;
+  autoPostYouTubeOnTick?: boolean;
   onCancel: () => void;
   onConfirmArm: () => void;
   onConnectGmail: () => void;
@@ -23,9 +23,9 @@ export function AutopilotConfirmModal({
   senderEmail,
   hasGmailToken,
   readyEmailCount,
-  facebookConnected = false,
-  facebookPageName = '',
-  readyFacebookCount = 0,
+  readyYouTubeCount,
+  includeYouTubeInAutopilot = true,
+  autoPostYouTubeOnTick = true,
   onCancel,
   onConfirmArm,
   onConnectGmail,
@@ -60,7 +60,7 @@ export function AutopilotConfirmModal({
               Confirm Autonomous Schedule
             </h2>
             <p className="text-xs text-zinc-600 leading-relaxed">
-              Review your scheduled discovery, Gmail outreach, and Facebook Messenger dispatch parameters before arming Autopilot for <span className="font-semibold text-[#141517]">{campaign.name}</span>.
+              Review your scheduled discovery, Gmail outreach, and automated YouTube commenting parameters before arming Autopilot for <span className="font-semibold text-[#141517]">{campaign.name}</span>.
             </p>
           </div>
           <button
@@ -77,7 +77,11 @@ export function AutopilotConfirmModal({
           <div className="p-3.5 flex items-center justify-between gap-3">
             <span className="text-zinc-600 flex items-center gap-2">
               <Sparkles className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
-              <span>Gemini keyword rotation + Web &amp; Facebook search</span>
+              <span>
+                {includeYouTubeInAutopilot
+                  ? 'Gemini keyword rotation + Web & YouTube search'
+                  : 'Gemini keyword rotation + Web email search'}
+              </span>
             </span>
             <span className="font-mono font-semibold text-[#141517]">
               Every {cfg.keywordIntervalMinutes}m
@@ -86,33 +90,41 @@ export function AutopilotConfirmModal({
           <div className="p-3.5 flex items-center justify-between gap-3">
             <span className="text-zinc-600 flex items-center gap-2">
               <Mail className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
-              <span>Scheduled Gmail &amp; Facebook Page API outreach</span>
+              <span>
+                {autoPostYouTubeOnTick
+                  ? 'Scheduled Gmail & YouTube comment dispatch'
+                  : 'Scheduled Gmail email dispatch'}
+              </span>
             </span>
             <span className="font-mono font-semibold text-[#141517]">
-              Up to {cfg.emailsPerBatch} / {cfg.emailIntervalMinutes}m
+              {cfg.emailsPerBatch >= 100
+                ? `All at once / ${cfg.emailIntervalMinutes}m`
+                : `Up to ${cfg.emailsPerBatch} / ${cfg.emailIntervalMinutes}m`}
             </span>
           </div>
           <div className="p-3.5 flex items-center justify-between gap-3">
-            <span className="text-zinc-600">Gmail sender</span>
+            <span className="text-zinc-600">Google account (Gmail &amp; YouTube)</span>
             <span className="font-mono text-[#141517] truncate max-w-[230px]">
-              {hasGmailToken ? senderEmail || 'Connected Gmail' : 'Not connected yet'}
+              {hasGmailToken ? senderEmail || 'Connected Google' : 'Not connected yet'}
             </span>
           </div>
           <div className="p-3.5 flex items-center justify-between gap-3">
             <span className="text-zinc-600 flex items-center gap-2">
-              <MessageCircle className="w-3.5 h-3.5 text-[#1877F2]" aria-hidden="true" />
-              <span>Facebook Page Messenger</span>
+              <Youtube className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
+              <span>Automated YouTube Comments</span>
             </span>
             <span className="font-mono text-[#141517] truncate max-w-[230px]">
-              {facebookConnected
-                ? facebookPageName || 'Connected Page'
-                : 'Not connected (m.me queue active)'}
+              {autoPostYouTubeOnTick
+                ? hasGmailToken
+                  ? 'Auto-posting on latest videos'
+                  : 'Needs Google connection'
+                : 'Manual queue only'}
             </span>
           </div>
           <div className="p-3.5 flex items-center justify-between gap-3">
             <span className="text-zinc-600">Drafted leads ready in queue</span>
             <span className="font-mono font-semibold text-teal-700 tabular-nums">
-              {readyEmailCount} email · {readyFacebookCount} FB
+              {readyEmailCount} email · {readyYouTubeCount} YT ready
             </span>
           </div>
         </div>
@@ -120,7 +132,7 @@ export function AutopilotConfirmModal({
         <div className="flex items-start gap-2.5 text-xs text-zinc-600 bg-white border border-[#E2DFD7] rounded-lg p-3 leading-relaxed">
           <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" aria-hidden="true" />
           <p>
-            While armed, Autopilot searches websites &amp; Facebook Pages, drafts email + Messenger outreach, auto-sends Gmail &amp; PSID-matched Page API messages, and queues cold <span className="font-mono">m.me</span> links for 1-click send.
+            While armed, Autopilot searches websites{includeYouTubeInAutopilot ? ' and YouTube channels' : ''}, drafts personalized emails{includeYouTubeInAutopilot ? ' + custom YouTube comments using your campaign style' : ''}, sends via Gmail{autoPostYouTubeOnTick ? ', and posts customized comments on each YouTube channel’s latest video' : ''}.
           </p>
         </div>
 
@@ -133,7 +145,7 @@ export function AutopilotConfirmModal({
             Cancel
           </button>
 
-          {!hasGmailToken && !facebookConnected ? (
+          {!hasGmailToken ? (
             <>
               <button
                 type="button"
@@ -148,7 +160,7 @@ export function AutopilotConfirmModal({
                 onClick={onConnectGmail}
                 className="h-9 px-4 text-xs sm:text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                Connect Gmail First
+                Connect Google (Gmail &amp; YouTube)
               </button>
             </>
           ) : (

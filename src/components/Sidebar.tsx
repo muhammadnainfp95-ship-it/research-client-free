@@ -1,10 +1,8 @@
 import {
   MailCheck,
-  MessageSquareText,
   Plus,
   Send,
   Settings,
-  Sparkles,
   Users,
   X,
   Zap,
@@ -18,8 +16,6 @@ export type WorkspaceView =
   | 'queue'
   | 'autopilot'
   | 'sent'
-  | 'copilot'
-  | 'match'
   | 'setup';
 
 interface SidebarProps {
@@ -38,13 +34,6 @@ interface SidebarProps {
   onToggleKeepGmailSignedIn: (checked: boolean) => void;
   onSignIn: () => void;
   onSignOut: () => void;
-  facebookConfigured: boolean;
-  facebookConnected: boolean;
-  facebookUserName: string;
-  facebookPagesCount: number;
-  isConnectingFacebook: boolean;
-  onConnectFacebook: () => void;
-  onDisconnectFacebook: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   counts: {
@@ -71,13 +60,6 @@ export function Sidebar({
   onToggleKeepGmailSignedIn,
   onSignIn,
   onSignOut,
-  facebookConfigured,
-  facebookConnected,
-  facebookUserName,
-  facebookPagesCount,
-  isConnectingFacebook,
-  onConnectFacebook,
-  onDisconnectFacebook,
   mobileOpen,
   onCloseMobile,
   counts,
@@ -99,8 +81,6 @@ export function Sidebar({
       liveDot: autopilotEnabled,
     },
     { id: 'sent', label: 'Sent & Replies', icon: MailCheck, count: counts.sent },
-    { id: 'copilot', label: 'AI Copilot', icon: MessageSquareText },
-    { id: 'match', label: 'Smart Match', icon: Sparkles },
     { id: 'setup', label: 'Campaign Setup', icon: Settings },
   ];
 
@@ -216,17 +196,17 @@ export function Sidebar({
             </div>
             {isRestoringGmail ? (
               <p className="text-xs text-[#2DD4BF] leading-relaxed">
-                Restoring Gmail session...
+                Restoring Google session...
               </p>
             ) : !hasGmailToken ? (
               <div className="space-y-2">
                 <p className="text-xs text-amber-300/90 leading-relaxed">
-                  Click below to refresh live Gmail sending for your signed-in account.
+                  Click below to refresh live Gmail &amp; YouTube outreach access for your account.
                 </p>
                 <GoogleSignInButton
                   onClick={onSignIn}
                   disabled={isSigningIn}
-                  label={isSigningIn ? 'Connecting...' : 'Reconnect Gmail'}
+                  label={isSigningIn ? 'Connecting...' : 'Reconnect Google'}
                 />
                 <div className="flex items-center justify-end">
                   <button
@@ -240,7 +220,7 @@ export function Sidebar({
               </div>
             ) : (
               <div className="flex items-center justify-between text-xs text-zinc-400 pt-1">
-                <span className="font-medium text-emerald-400">Gmail connected</span>
+                <span className="font-medium text-emerald-400">Gmail &amp; YouTube ready</span>
                 <button
                   type="button"
                   onClick={onSignOut}
@@ -257,13 +237,13 @@ export function Sidebar({
                 onChange={(e) => onToggleKeepGmailSignedIn(e.target.checked)}
                 className="w-3.5 h-3.5 rounded border-zinc-600 bg-[#1C1E22] text-[#2DD4BF] focus:ring-[#2DD4BF]"
               />
-              <span>Keep Gmail signed in</span>
+              <span>Keep Google signed in</span>
             </label>
           </div>
         ) : (
           <div className="space-y-2.5">
             <p className="text-xs text-zinc-400 leading-relaxed">
-              Sign in with Google to sync prospects and send automated outreach via Gmail.
+              Sign in with Google to sync prospects, send automated emails via Gmail, and post YouTube comments.
             </p>
             <GoogleSignInButton
               onClick={onSignIn}
@@ -277,50 +257,10 @@ export function Sidebar({
                 onChange={(e) => onToggleKeepGmailSignedIn(e.target.checked)}
                 className="w-3.5 h-3.5 rounded border-zinc-600 bg-[#1C1E22] text-[#2DD4BF] focus:ring-[#2DD4BF]"
               />
-              <span>Keep Gmail signed in</span>
+              <span>Keep Google signed in</span>
             </label>
           </div>
         )}
-
-        <div className="pt-2.5 border-t border-[#26282C] space-y-2">
-          {facebookConnected ? (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-emerald-400 truncate">
-                  FB: {facebookUserName || 'Connected'}
-                </span>
-                <button
-                  type="button"
-                  onClick={onDisconnectFacebook}
-                  className="text-zinc-400 hover:text-white underline underline-offset-2 whitespace-nowrap shrink-0"
-                >
-                  Disconnect
-                </button>
-              </div>
-              <p className="text-[11px] text-zinc-400">
-                {facebookPagesCount > 0
-                  ? `${facebookPagesCount} Messenger ${facebookPagesCount === 1 ? 'Page' : 'Pages'} linked`
-                  : 'Connected (no Page linked)'}
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={onConnectFacebook}
-                disabled={isConnectingFacebook}
-                className="w-full h-8 px-3 text-xs font-semibold text-white bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-50 rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                <span>{isConnectingFacebook ? 'Connecting Facebook...' : 'Connect Facebook'}</span>
-              </button>
-              {!facebookConfigured && (
-                <p className="text-[10px] text-zinc-500 leading-snug">
-                  Set Meta App secrets in Settings for Page API DMs (m.me works anytime).
-                </p>
-              )}
-            </div>
-          )}
-        </div>
       </div>
     </div>
   );

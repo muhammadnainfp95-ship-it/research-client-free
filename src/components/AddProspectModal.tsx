@@ -11,7 +11,7 @@ interface AddProspectModalProps {
     contactRole: string;
     email: string;
     instagramHandle: string;
-    facebookHandle: string;
+    youtubeChannelUrl: string;
     website: string;
     location: string;
     fitReason: string;
@@ -23,8 +23,7 @@ export function AddProspectModal({ open, onClose, onAdd }: AddProspectModalProps
   const [contactName, setContactName] = useState('');
   const [contactRole, setContactRole] = useState('');
   const [email, setEmail] = useState('');
-  const [instagramHandle, setInstagramHandle] = useState('');
-  const [facebookHandle, setFacebookHandle] = useState('');
+  const [youtubeChannelUrl, setYoutubeChannelUrl] = useState('');
   const [website, setWebsite] = useState('');
   const [location, setLocation] = useState('');
   const [fitReason, setFitReason] = useState('');
@@ -37,8 +36,7 @@ export function AddProspectModal({ open, onClose, onAdd }: AddProspectModalProps
     setContactName('');
     setContactRole('');
     setEmail('');
-    setInstagramHandle('');
-    setFacebookHandle('');
+    setYoutubeChannelUrl('');
     setWebsite('');
     setLocation('');
     setFitReason('');
@@ -80,8 +78,8 @@ export function AddProspectModal({ open, onClose, onAdd }: AddProspectModalProps
         contactName: contactName.trim(),
         contactRole: contactRole.trim(),
         email: email.trim().toLowerCase(),
-        instagramHandle: instagramHandle.trim(),
-        facebookHandle: facebookHandle.trim(),
+        instagramHandle: '',
+        youtubeChannelUrl: youtubeChannelUrl.trim(),
         website: normalizedWebsite,
         location: location.trim(),
         fitReason: fitReason.trim(),
@@ -90,8 +88,7 @@ export function AddProspectModal({ open, onClose, onAdd }: AddProspectModalProps
       setContactName('');
       setContactRole('');
       setEmail('');
-      setInstagramHandle('');
-      setFacebookHandle('');
+      setYoutubeChannelUrl('');
       setWebsite('');
       setLocation('');
       setFitReason('');
@@ -224,36 +221,19 @@ export function AddProspectModal({ open, onClose, onAdd }: AddProspectModalProps
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <label htmlFor="add-lead-ig" className="block text-xs font-medium text-zinc-700">
-              Instagram handle
-            </label>
-            <input
-              id="add-lead-ig"
-              type="text"
-              value={instagramHandle}
-              onChange={(e) => setInstagramHandle(e.target.value)}
-              placeholder="@northstarroasters"
-              maxLength={60}
-              className="w-full h-9 px-3 text-sm font-mono bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] focus:bg-white"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label htmlFor="add-lead-fb" className="block text-xs font-medium text-zinc-700">
-              Facebook Page / URL
-            </label>
-            <input
-              id="add-lead-fb"
-              type="text"
-              value={facebookHandle}
-              onChange={(e) => setFacebookHandle(e.target.value)}
-              placeholder="https://facebook.com/northstar"
-              maxLength={140}
-              className="w-full h-9 px-3 text-sm font-mono bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] focus:bg-white"
-            />
-          </div>
+        <div className="space-y-1">
+          <label htmlFor="add-lead-yt" className="block text-xs font-medium text-zinc-700">
+            YouTube Channel URL / @handle
+          </label>
+          <input
+            id="add-lead-yt"
+            type="text"
+            value={youtubeChannelUrl}
+            onChange={(e) => setYoutubeChannelUrl(e.target.value)}
+            placeholder="https://youtube.com/@northstar or @northstar"
+            maxLength={200}
+            className="w-full h-9 px-3 text-sm font-mono bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] focus:bg-white"
+          />
         </div>
 
         <div className="space-y-1">

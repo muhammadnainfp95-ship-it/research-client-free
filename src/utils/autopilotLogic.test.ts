@@ -4,19 +4,21 @@ import type { DiscoveredLead, Prospect } from '../types/agent.ts';
 import {
   AUTOPILOT_LIMITS,
   consumeNextKeyword,
-  filterAutopilotWebAndFacebookLeads,
+  DISPATCH_SYNC_GRACE_MS,
+  evaluateAutopilotTickPlan,
+  filterAutopilotWebAndYouTubeLeads,
   filterWebOnlyEmailLeads,
+  formatCombinedDispatchStatus,
   formatRemainingDuration,
   getNextRunRemainingMs,
   isCoffeeNicheKeyword,
   isScheduleDue,
   isSocialPlatformWebsite,
-  matchFacebookThreadToProspect,
   mergeResearchedKeywords,
   normalizeAutopilotConfig,
   sanitizeMixedKeywords,
   selectScheduledEmailProspects,
-  selectScheduledFacebookProspects,
+  selectScheduledYouTubeProspects,
 } from './autopilotLogic.ts';
 
 test('normalizeAutopilotConfig clamps intervals and sanitizes keyword lists', () => {
@@ -24,7 +26,7 @@ test('normalizeAutopilotConfig clamps intervals and sanitizes keyword lists', ()
     autopilotEnabled: true,
     keywordIntervalMinutes: 1,
     emailIntervalMinutes: 9999,
-    emailsPerBatch: 25,
+    emailsPerBatch: 250,
     keywordQueue: ['  Math Tutors  ', 'math tutors', 'x', 'SaaS Agencies'],
     usedKeywords: ['Coffee Roasters', 'coffee roasters'],
   });
@@ -35,6 +37,11 @@ test('normalizeAutopilotConfig clamps intervals and sanitizes keyword lists', ()
   assert.equal(cfg.emailsPerBatch, AUTOPILOT_LIMITS.maxBatchSize);
   assert.deepEqual(cfg.keywordQueue, ['Math Tutors', 'SaaS Agencies']);
   assert.deepEqual(cfg.usedKeywords, ['Coffee Roasters']);
+
+  const defaults = normalizeAutopilotConfig({});
+  assert.equal(defaults.keywordIntervalMinutes, 5);
+  assert.equal(defaults.emailIntervalMinutes, 5);
+  assert.equal(defaults.emailsPerBatch, AUTOPILOT_LIMITS.allAtOnceBatchSize);
 });
 
 test('mergeResearchedKeywords deduplicates against queue, used history, and current audience', () => {
@@ -130,7 +137,6 @@ test('selectScheduledEmailProspects picks only drafted/queued campaign leads wit
 test('filterWebOnlyEmailLeads excludes social channels and strips Instagram outreach fields', () => {
   assert.equal(isSocialPlatformWebsite('https://www.instagram.com/brand/'), true);
   assert.equal(isSocialPlatformWebsite('https://www.youtube.com/@creator'), true);
-  assert.equal(isSocialPlatformWebsite('https://www.facebook.com/page'), true);
   assert.equal(isSocialPlatformWebsite('https://acmedental.com'), false);
 
   const sample: DiscoveredLead[] = [
@@ -148,19 +154,6 @@ test('filterWebOnlyEmailLeads excludes social channels and strips Instagram outr
       emailBody: 'Body',
       instagramHandle: 'maya',
       instagramMessage: 'Hey on IG',
-    },
-    {
-      companyName: 'FB Page Biz',
-      contactName: 'Owner',
-      contactRole: 'Facebook Page',
-      email: '',
-      website: 'https://www.facebook.com/fbpagebiz/',
-      location: 'TX',
-      fitReason: 'FB',
-      sourceUrl: 'https://www.facebook.com/fbpagebiz/',
-      sourceEngine: 'facebook',
-      emailSubject: 'Hi',
-      emailBody: 'Body',
     },
     {
       companyName: 'Acme Dental',
@@ -217,7 +210,7 @@ test('sanitizeMixedKeywords filters coffee-anchored niches when excludeCoffee is
   ]);
 });
 
-test('filterAutopilotWebAndFacebookLeads retains web and Facebook leads while excluding IG/YT', () => {
+test('filterAutopilotWebAndYouTubeLeads retains web and YouTube leads while excluding IG-only leads', () => {
   const sample: DiscoveredLead[] = [
     {
       companyName: 'IG Creator',
@@ -235,19 +228,17 @@ test('filterAutopilotWebAndFacebookLeads retains web and Facebook leads while ex
       instagramMessage: 'Hey on IG',
     },
     {
-      companyName: 'FB Page Biz',
-      contactName: 'Owner',
-      contactRole: 'Facebook Page',
+      companyName: 'Math With Sam',
+      contactName: 'Sam',
+      contactRole: 'YouTube Educator',
       email: '',
-      website: 'https://www.facebook.com/fbpagebiz/',
-      location: 'TX',
-      fitReason: 'FB',
-      sourceUrl: 'https://www.facebook.com/fbpagebiz/',
-      sourceEngine: 'facebook',
-      emailSubject: '',
-      emailBody: '',
-      facebookHandle: 'fbpagebiz',
-      facebookMessage: 'Hi on Messenger!',
+      website: 'https://www.youtube.com/@MathWithSam',
+      location: '120K subscribers',
+      fitReason: 'Active comment section',
+      sourceUrl: 'https://www.youtube.com/@MathWithSam',
+      sourceEngine: 'youtube',
+      youtubeChannelUrl: 'https://www.youtube.com/@MathWithSam',
+      youtubeComment: 'Loved your calculus breakdown!',
     },
     {
       companyName: 'Acme Dental',
@@ -256,33 +247,33 @@ test('filterAutopilotWebAndFacebookLeads retains web and Facebook leads while ex
       email: 'hello@acmedental.com',
       website: 'https://acmedental.com',
       location: 'Austin, TX',
-      fitReason: 'Manual patient intake emails',
+      fitReason: 'Has official YouTube channel',
       sourceUrl: 'https://acmedental.com/contact',
       sourceEngine: 'exa',
       emailSubject: 'Automate patient follow-ups',
       emailBody: 'Email body',
       instagramHandle: 'acmedental',
       instagramMessage: 'IG DM text',
-      facebookHandle: 'https://facebook.com/AcmeDentalAustin',
-      facebookMessage: 'FB DM text',
+      youtubeChannelUrl: 'https://youtube.com/@AcmeDentalAustin',
+      youtubeComment: 'Great patient tips video!',
     },
   ];
 
-  const filtered = filterAutopilotWebAndFacebookLeads(sample);
+  const filtered = filterAutopilotWebAndYouTubeLeads(sample);
   assert.equal(filtered.length, 2);
-  assert.equal(filtered[0]?.companyName, 'FB Page Biz');
-  assert.equal(filtered[0]?.facebookHandle, 'fbpagebiz');
-  assert.equal(filtered[0]?.facebookMessage, 'Hi on Messenger!');
+  assert.equal(filtered[0]?.companyName, 'Math With Sam');
+  assert.equal(filtered[0]?.youtubeHandle, '@MathWithSam');
+  assert.equal(filtered[0]?.youtubeComment, 'Loved your calculus breakdown!');
   assert.equal(filtered[1]?.companyName, 'Acme Dental');
   assert.equal(filtered[1]?.instagramHandle, '');
   assert.equal(filtered[1]?.instagramMessage, '');
-  assert.equal(filtered[1]?.facebookHandle, 'acmedentalaustin');
+  assert.equal(filtered[1]?.youtubeChannelUrl, 'https://www.youtube.com/@AcmeDentalAustin');
 });
 
-test('selectScheduledFacebookProspects prioritizes PSID-ready leads and skips already-sent', () => {
+test('selectScheduledYouTubeProspects selects active leads with YouTube channel and non-empty comment', () => {
   const base: Omit<
     Prospect,
-    'id' | 'campaignId' | 'facebookHandle' | 'facebookPsid' | 'facebookMessage' | 'facebookStatus'
+    'id' | 'campaignId' | 'youtubeChannelUrl' | 'youtubeHandle' | 'youtubeComment' | 'youtubeStatus'
   > = {
     ownerId: 'u1',
     companyName: 'Co',
@@ -293,7 +284,7 @@ test('selectScheduledFacebookProspects prioritizes PSID-ready leads and skips al
     location: 'US',
     fitReason: 'Fit',
     sourceUrl: 'https://example.com',
-    sourceEngine: 'facebook',
+    sourceEngine: 'youtube',
     status: 'drafted',
     emailSubject: '',
     emailBody: '',
@@ -308,52 +299,128 @@ test('selectScheduledFacebookProspects prioritizes PSID-ready leads and skips al
   };
 
   const list: Prospect[] = [
-    { ...base, id: '1', campaignId: 'c1', facebookHandle: 'coldpage', facebookPsid: '', facebookMessage: 'Hello', facebookStatus: 'drafted' },
-    { ...base, id: '2', campaignId: 'c1', facebookHandle: 'sentpage', facebookPsid: '9876543210', facebookMessage: 'Hello', facebookStatus: 'sent' },
-    { ...base, id: '3', campaignId: 'c1', facebookHandle: 'apipage', facebookPsid: '1234567890', facebookMessage: 'Hello API', facebookStatus: 'drafted' },
-    { ...base, id: '4', campaignId: 'c1', facebookHandle: 'nodraft', facebookPsid: '1122334455', facebookMessage: '', facebookStatus: 'none' },
+    {
+      ...base,
+      id: '1',
+      campaignId: 'c1',
+      youtubeChannelUrl: 'https://www.youtube.com/@AlphaChannel',
+      youtubeHandle: '@AlphaChannel',
+      youtubeComment: 'Great breakdown!',
+      youtubeStatus: 'drafted',
+    },
+    {
+      ...base,
+      id: '2',
+      campaignId: 'c1',
+      youtubeChannelUrl: 'https://www.youtube.com/@AlreadyDone',
+      youtubeHandle: '@AlreadyDone',
+      youtubeComment: 'Nice video',
+      youtubeStatus: 'commented',
+    },
+    {
+      ...base,
+      id: '3',
+      campaignId: 'c1',
+      youtubeChannelUrl: 'https://www.youtube.com/@NoDraftYet',
+      youtubeHandle: '@NoDraftYet',
+      youtubeComment: '',
+      youtubeStatus: 'none',
+    },
+    {
+      ...base,
+      id: '4',
+      campaignId: 'c1',
+      status: 'archived',
+      youtubeChannelUrl: 'https://www.youtube.com/@ArchivedChannel',
+      youtubeHandle: '@ArchivedChannel',
+      youtubeComment: 'Archived',
+      youtubeStatus: 'drafted',
+    },
+    {
+      ...base,
+      id: '5',
+      campaignId: 'c1',
+      youtubeChannelUrl: 'https://www.youtube.com/@TemplateChannel',
+      youtubeHandle: '@TemplateChannel',
+      youtubeComment: 'Hey {channel}, loved {video}!',
+      youtubeStatus: 'drafted',
+    },
   ];
 
-  const allReady = selectScheduledFacebookProspects(list, 'c1', 5, false);
-  assert.deepEqual(allReady.map((p) => p.id), ['3', '1']);
+  const ready = selectScheduledYouTubeProspects(list, 'c1', 5);
+  assert.deepEqual(ready.map((p) => p.id), ['1']);
 
-  const apiOnly = selectScheduledFacebookProspects(list, 'c1', 5, true);
-  assert.deepEqual(apiOnly.map((p) => p.id), ['3']);
+  const allReady = selectScheduledYouTubeProspects(list, 'c1', AUTOPILOT_LIMITS.allAtOnceBatchSize);
+  assert.deepEqual(allReady.map((p) => p.id), ['1']);
 });
 
-test('matchFacebookThreadToProspect matches unambiguous participant names', () => {
-  const prospect: Prospect = {
-    id: 'p1',
-    ownerId: 'u1',
-    campaignId: 'c1',
-    companyName: 'Cascade Crest Roasters',
-    contactName: 'Hannah Lin',
-    contactRole: 'Wholesale',
-    email: '',
-    website: 'https://facebook.com/cascadecrestroast',
-    location: 'OR',
-    fitReason: 'Fit',
-    sourceUrl: 'https://facebook.com/cascadecrestroast',
-    sourceEngine: 'facebook',
-    status: 'drafted',
-    emailSubject: '',
-    emailBody: '',
-    gmailMessageId: '',
-    gmailThreadId: '',
-    sentAtIso: '',
-    replySnippet: '',
-    instagramHandle: '',
-    instagramMessage: '',
-    instagramStatus: 'none',
-    instagramSentAtIso: '',
-    facebookHandle: 'cascadecrestroast',
-    facebookMessage: 'Hi',
-    facebookStatus: 'drafted',
-  };
+test('evaluateAutopilotTickPlan syncs dispatch right after research when intervals match and prevents timestamp drift', () => {
+  const t0 = Date.UTC(2026, 11, 18, 12, 0, 0);
+  // Prior cycle: keyword started at t0, dispatch finished 40s later at t0 + 40s.
+  const lastKeywordAtIso = new Date(t0).toISOString();
+  const lastEmailRunAtIso = new Date(t0 + 40_000).toISOString();
 
-  const matched = matchFacebookThreadToProspect(prospect, [
-    { conversationId: 't1', psid: '9988776655', participantName: 'Cascade Crest Roasters', updatedTime: '', snippet: 'Hi' },
-    { conversationId: 't2', psid: '1122334455', participantName: 'Other Cafe', updatedTime: '', snippet: 'Hey' },
-  ]);
-  assert.equal(matched?.psid, '9988776655');
+  // At t0 + 5m: keyword is due, email has 40s left (not due yet before research starts).
+  const at5m = t0 + 5 * 60_000;
+  const plan = evaluateAutopilotTickPlan({
+    autopilotEnabled: true,
+    lastKeywordAtIso,
+    lastEmailRunAtIso,
+    keywordIntervalMinutes: 5,
+    emailIntervalMinutes: 5,
+    nowMs: at5m,
+  });
+  assert.equal(plan.shouldRunKeyword, true);
+  assert.equal(plan.shouldRunDispatch, false);
+
+  // Research takes 25s and adds 4 leads (15s remaining on email timer <= DISPATCH_SYNC_GRACE_MS).
+  assert.ok(DISPATCH_SYNC_GRACE_MS >= 60_000);
+  assert.equal(plan.shouldDispatchAfterKeyword(at5m + 25_000, 4), true);
+
+  // If 0 leads were added and email is still not due, skip post-keyword dispatch.
+  assert.equal(plan.shouldDispatchAfterKeyword(at5m + 25_000, 0), false);
+
+  // If email interval is strictly longer than keyword interval (15m vs 5m), wait until 15m elapses.
+  const staggered = evaluateAutopilotTickPlan({
+    autopilotEnabled: true,
+    lastKeywordAtIso,
+    lastEmailRunAtIso: new Date(t0 + 14 * 60_000 + 20_000).toISOString(),
+    keywordIntervalMinutes: 5,
+    emailIntervalMinutes: 15,
+    nowMs: at5m,
+  });
+  assert.equal(staggered.shouldDispatchAfterKeyword(at5m + 25_000, 3), false);
+
+  // When paused, nothing runs.
+  const paused = evaluateAutopilotTickPlan({
+    autopilotEnabled: false,
+    lastKeywordAtIso: '',
+    lastEmailRunAtIso: '',
+    keywordIntervalMinutes: 5,
+    emailIntervalMinutes: 5,
+    nowMs: at5m,
+  });
+  assert.equal(paused.shouldRunKeyword, false);
+  assert.equal(paused.shouldRunDispatch, false);
+  assert.equal(paused.shouldDispatchAfterKeyword(at5m, 5), false);
 });
+
+test('formatCombinedDispatchStatus summarizes emails, YouTube comments, and errors clearly', () => {
+  assert.equal(
+    formatCombinedDispatchStatus({ sentCount: 3, commentedCount: 2 }),
+    'Dispatched 3 emails and 2 YouTube comments automatically on schedule.'
+  );
+  assert.equal(
+    formatCombinedDispatchStatus({ sentCount: 1, commentedCount: 0 }),
+    'Dispatched 1 email automatically on schedule.'
+  );
+  assert.equal(
+    formatCombinedDispatchStatus({ sentCount: 0, commentedCount: 1, firstError: '1 email failed' }),
+    'Dispatched 1 YouTube comment automatically on schedule. (1 email failed)'
+  );
+  assert.equal(
+    formatCombinedDispatchStatus({ sentCount: 0, commentedCount: 0, firstError: 'Auth required' }),
+    'Auth required'
+  );
+});
+

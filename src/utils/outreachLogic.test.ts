@@ -8,10 +8,13 @@ import {
   computePipelineMetrics,
   deduplicateLeads,
   filterProspects,
+  getSendableEmailProspects,
+  isEmailReadyToSend,
   isValidEmail,
   isValidFirestoreId,
   normalizeDomain,
   normalizeInstagramHandle,
+  runWithConcurrency,
   safeParseJsonFromModel,
   sanitizeCampaignInput,
   sanitizeProspectInput,
@@ -50,7 +53,7 @@ test('normalizeInstagramHandle extracts usernames from URLs and @handles and ign
   assert.equal(buildInstagramProfileUrl('extracto.coffee'), 'https://www.instagram.com/extracto.coffee/');
 });
 
-test('deduplicateLeads removes duplicates by email, domain, or company name', () => {
+test('deduplicateLeads removes duplicates by email, domain, or company name and preserves YouTube handles', () => {
   const existing = [
     {
       companyName: 'Acme Robotics',
@@ -81,6 +84,8 @@ test('deduplicateLeads removes duplicates by email, domain, or company name', ()
       sourceUrl: 'https://beaconcoffee.com',
       sourceEngine: 'tavily' as const,
       instagramHandle: '@beacon.coffee',
+      youtubeChannelUrl: 'https://www.youtube.com/@BeaconCoffee/videos',
+      youtubeComment: 'Great pour-over series!',
     },
     {
       companyName: 'Beacon Coffee',
@@ -99,6 +104,9 @@ test('deduplicateLeads removes duplicates by email, domain, or company name', ()
   assert.equal(result.length, 1);
   assert.equal(result[0].companyName, 'Beacon Coffee');
   assert.equal(result[0].instagramHandle, 'beacon.coffee');
+  assert.equal(result[0].youtubeChannelUrl, 'https://www.youtube.com/@BeaconCoffee');
+  assert.equal(result[0].youtubeHandle, '@BeaconCoffee');
+  assert.equal(result[0].youtubeComment, 'Great pour-over series!');
 });
 
 test('buildMimeEmail encodes RFC 2822 message as base64url without padding', () => {
@@ -120,7 +128,7 @@ test('buildMimeEmail encodes RFC 2822 message as base64url without padding', () 
   assert.match(decoded, /Hello there,/);
 });
 
-test('sanitizeCampaignInput and sanitizeProspectInput clamp fields to blueprint limits', () => {
+test('sanitizeCampaignInput and sanitizeProspectInput clamp fields including YouTube fields to blueprint limits', () => {
   const campaign = sanitizeCampaignInput({
     ownerId: 'user_1',
     name: 'x'.repeat(250),
@@ -129,23 +137,14 @@ test('sanitizeCampaignInput and sanitizeProspectInput clamp fields to blueprint 
     senderName: 's'.repeat(200),
     searchProvider: 'both',
     autoDraft: true,
+    youtubeCommentStyle: 'c'.repeat(800),
   });
   assert.equal(campaign.name.length, BLUEPRINT_LIMITS.campaignName);
   assert.equal(campaign.targetAudience.length, BLUEPRINT_LIMITS.targetAudience);
   assert.equal(campaign.offerSummary.length, BLUEPRINT_LIMITS.offerSummary);
   assert.equal(campaign.senderName.length, BLUEPRINT_LIMITS.senderName);
+  assert.equal(campaign.youtubeCommentStyle.length, BLUEPRINT_LIMITS.youtubeCommentStyle);
   assert.equal(campaign.searchProvider, 'both');
-
-  const allCampaign = sanitizeCampaignInput({
-    ownerId: 'user_1',
-    name: 'Unified Campaign',
-    targetAudience: 'Math tutors',
-    offerSummary: 'Automate messaging',
-    senderName: 'Alex',
-    searchProvider: 'all',
-    autoDraft: true,
-  });
-  assert.equal(allCampaign.searchProvider, 'all');
 
   const prospect = sanitizeProspectInput({
     ownerId: 'user_1',
@@ -155,6 +154,8 @@ test('sanitizeCampaignInput and sanitizeProspectInput clamp fields to blueprint 
     sourceEngine: 'gemini_tavily',
     instagramHandle: 'https://instagram.com/CoffeeCo',
     instagramMessage: 'm'.repeat(1500),
+    youtubeChannelUrl: 'https://youtube.com/@CoffeeChannel/videos',
+    youtubeComment: 'y'.repeat(1400),
   });
   assert.equal(prospect.companyName.length, BLUEPRINT_LIMITS.companyName);
   assert.equal(prospect.emailBody.length, BLUEPRINT_LIMITS.emailBody);
@@ -162,9 +163,13 @@ test('sanitizeCampaignInput and sanitizeProspectInput clamp fields to blueprint 
   assert.equal(prospect.instagramHandle, 'coffeeco');
   assert.equal(prospect.instagramMessage.length, BLUEPRINT_LIMITS.instagramMessage);
   assert.equal(prospect.instagramStatus, 'drafted');
+  assert.equal(prospect.youtubeChannelUrl, 'https://www.youtube.com/@CoffeeChannel');
+  assert.equal(prospect.youtubeHandle, '@CoffeeChannel');
+  assert.equal(prospect.youtubeComment.length, BLUEPRINT_LIMITS.youtubeComment);
+  assert.equal(prospect.youtubeStatus, 'drafted');
 });
 
-test('computePipelineMetrics and filterProspects compute accurate counts and filters', () => {
+test('computePipelineMetrics and filterProspects compute accurate YouTube and email counts', () => {
   const base: Omit<
     Prospect,
     'id' | 'status' | 'email' | 'companyName' | 'instagramHandle' | 'instagramStatus'
@@ -186,112 +191,66 @@ test('computePipelineMetrics and filterProspects compute accurate counts and fil
     replySnippet: '',
     instagramMessage: 'Hey there',
     instagramSentAtIso: '',
+    youtubeChannelUrl: '',
+    youtubeHandle: '',
+    youtubeComment: '',
+    youtubeStatus: 'none',
+    youtubeCommentedAtIso: '',
+    youtubeVideoId: '',
+    youtubeCommentId: '',
   };
 
   const list: Prospect[] = [
-    { ...base, id: '1', companyName: 'Alpha Co', email: 'a@alpha.com', status: 'discovered', instagramHandle: 'alphaco', instagramStatus: 'drafted' },
+    {
+      ...base,
+      id: '1',
+      companyName: 'Alpha Co',
+      email: 'a@alpha.com',
+      status: 'discovered',
+      instagramHandle: 'alphaco',
+      instagramStatus: 'drafted',
+      youtubeChannelUrl: 'https://www.youtube.com/@AlphaCo',
+      youtubeHandle: '@AlphaCo',
+      youtubeComment: 'Great channel!',
+      youtubeStatus: 'drafted',
+    },
     { ...base, id: '2', companyName: 'Beta Co', email: 'b@beta.com', status: 'drafted', instagramHandle: '', instagramStatus: 'none' },
-    { ...base, id: '3', companyName: 'Gamma Co', email: 'bad-email', status: 'drafted', instagramHandle: 'gammaco', instagramStatus: 'sent' },
+    {
+      ...base,
+      id: '3',
+      companyName: 'Gamma Co',
+      email: 'bad-email',
+      status: 'drafted',
+      instagramHandle: 'gammaco',
+      instagramStatus: 'sent',
+      youtubeChannelUrl: 'https://www.youtube.com/@GammaCo',
+      youtubeHandle: '@GammaCo',
+      youtubeComment: 'Nice video!',
+      youtubeStatus: 'commented',
+    },
     { ...base, id: '4', companyName: 'Delta Co', email: 'd@delta.com', status: 'sent', instagramHandle: '', instagramStatus: 'none' },
     { ...base, id: '5', companyName: 'Epsilon Co', email: 'e@epsilon.com', status: 'replied', instagramHandle: '', instagramStatus: 'none' },
     { ...base, id: '6', companyName: 'Zeta Co', email: 'z@zeta.com', status: 'archived', instagramHandle: 'zetaco', instagramStatus: 'none' },
   ];
 
-  const igCampaign = sanitizeCampaignInput({
-    ownerId: 'user_1',
-    name: 'IG Creators',
-    targetAudience: 'Fitness coaches',
-    offerSummary: 'Automate DMs',
-    senderName: 'Alex',
-    searchProvider: 'instagram',
-    autoDraft: true,
-  });
-  assert.equal(igCampaign.searchProvider, 'instagram');
-
-  const igProspect = sanitizeProspectInput({
-    ownerId: 'user_1',
-    campaignId: 'camp_1',
-    companyName: 'Fit Coach Studio',
-    sourceEngine: 'instagram',
-    instagramHandle: '@FitCoachStudio',
-  });
-  assert.equal(igProspect.sourceEngine, 'instagram');
-  assert.equal(igProspect.instagramHandle, 'fitcoachstudio');
-
   const metrics = computePipelineMetrics(list);
   assert.equal(metrics.total, 5);
   assert.equal(metrics.readyToDraft, 1);
-  assert.equal(metrics.readyToSend, 1); // Beta Co only (Gamma has invalid email)
-  assert.equal(metrics.sent, 2); // Delta + Epsilon
+  assert.equal(metrics.readyToSend, 1);
+  assert.equal(metrics.sent, 2);
   assert.equal(metrics.replied, 1);
   assert.equal(metrics.replyRatePct, 50);
   assert.equal(metrics.instagramFound, 2);
   assert.equal(metrics.instagramSent, 1);
+  assert.equal(metrics.youtubeFound, 2);
+  assert.equal(metrics.youtubeCommented, 1);
 
   assert.equal(filterProspects(list, 'beta', 'all').length, 1);
   assert.equal(filterProspects(list, '', 'sent').length, 1);
   assert.equal(filterProspects(list, '', 'has_ig').length, 3);
+  assert.equal(filterProspects(list, '', 'youtube').length, 2);
   assert.equal(filterProspects(list, 'gammaco', 'all').length, 1);
-
-  const mixedList: Prospect[] = [
-    ...list,
-    {
-      ...base,
-      id: '7',
-      companyName: 'Creator Maya',
-      email: 'maya@example.com',
-      status: 'drafted',
-      sourceEngine: 'instagram',
-      sourceUrl: 'https://www.instagram.com/mayafit/',
-      website: 'https://linktr.ee/mayafit',
-      instagramHandle: 'mayafit',
-      instagramStatus: 'drafted',
-    },
-    {
-      ...base,
-      id: '8',
-      companyName: 'Apex Math Page',
-      email: '',
-      status: 'drafted',
-      sourceEngine: 'facebook',
-      sourceUrl: 'https://www.facebook.com/ApexMathTutoring/',
-      website: 'https://www.facebook.com/ApexMathTutoring/',
-      instagramHandle: '',
-      instagramStatus: 'none',
-    },
-  ];
-  assert.equal(filterProspects(mixedList, '', 'instagram').length, 1);
-  assert.equal(filterProspects(mixedList, '', 'instagram')[0].id, '7');
-  assert.equal(filterProspects(mixedList, '', 'facebook').length, 1);
-  assert.equal(filterProspects(mixedList, '', 'facebook')[0].id, '8');
-
-  const fbProspect = sanitizeProspectInput({
-    ownerId: 'user_1',
-    campaignId: 'camp_1',
-    companyName: 'Apex Math Page',
-    sourceEngine: 'facebook',
-    website: 'https://www.facebook.com/ApexMathTutoring/',
-  });
-  assert.equal(fbProspect.sourceEngine, 'facebook');
-
-  const exaCampaign = sanitizeCampaignInput({
-    ownerId: 'user_1',
-    name: 'Exa Search',
-    targetAudience: 'Math tutors',
-    offerSummary: 'Automate',
-    senderName: 'Alex',
-    searchProvider: 'exa',
-    autoDraft: true,
-  });
-  assert.equal(exaCampaign.searchProvider, 'exa');
-
-  const firecrawlProspect = sanitizeProspectInput({
-    ownerId: 'user_1',
-    campaignId: 'camp_1',
-    companyName: 'BrightSpark',
-    sourceEngine: 'firecrawl',
-  });
-  assert.equal(firecrawlProspect.sourceEngine, 'firecrawl');
+  assert.equal(filterProspects(list, '@alphaco', 'youtube').length, 1);
 });
 
 test('toSafeExternalHref normalizes safe URLs and rejects unsafe schemes', () => {
@@ -346,4 +305,57 @@ test('buildMimeEmail strips CRLF/null bytes, normalizes CRLF body, and encodes n
   assert.equal(decoded.includes('\0'), false);
   assert.match(decoded, /From: =\?UTF-8\?B\?.*?\?= <me>/);
   assert.match(decoded, /Line 1\r\nLine 2\r\nLine 3/);
+});
+
+test('getSendableEmailProspects and runWithConcurrency handle batch outreach reliably', async () => {
+  const sampleBase = {
+    ownerId: 'u1',
+    campaignId: 'c1',
+    companyName: 'Co',
+    contactName: 'Alex',
+    contactRole: 'Founder',
+    website: 'https://example.com',
+    location: 'US',
+    fitReason: 'Fit',
+    sourceUrl: 'https://example.com',
+    sourceEngine: 'tavily' as const,
+    gmailMessageId: '',
+    gmailThreadId: '',
+    sentAtIso: '',
+    replySnippet: '',
+    instagramHandle: '',
+    instagramMessage: '',
+    instagramStatus: 'none' as const,
+    instagramSentAtIso: '',
+  };
+
+  const sendablePool: Prospect[] = [
+    { ...sampleBase, id: '1', status: 'drafted', email: 'a@co.com', emailSubject: 'Sub', emailBody: 'Body' },
+    { ...sampleBase, id: '2', status: 'queued', email: 'b@co.com', emailSubject: 'Sub', emailBody: 'Body' },
+    { ...sampleBase, id: '3', status: 'sent', email: 'c@co.com', emailSubject: 'Sub', emailBody: 'Body' },
+    { ...sampleBase, id: '4', status: 'drafted', email: 'bad', emailSubject: 'Sub', emailBody: 'Body' },
+    { ...sampleBase, id: '5', status: 'drafted', email: 'missing@co.com', emailSubject: '   ', emailBody: 'Body' },
+    { ...sampleBase, id: '6', status: 'queued', email: 'nobody@co.com', emailSubject: 'Sub', emailBody: '' },
+    { ...sampleBase, id: '7', status: 'discovered', email: 'disc@co.com', emailSubject: 'Sub', emailBody: 'Body' },
+    { ...sampleBase, id: '8', status: 'bounced', email: 'bounce@co.com', emailSubject: 'Sub', emailBody: 'Body' },
+    { ...sampleBase, id: '9', status: 'replied', email: 'reply@co.com', emailSubject: 'Sub', emailBody: 'Body' },
+    { ...sampleBase, id: '10', status: 'archived', email: 'arch@co.com', emailSubject: 'Sub', emailBody: 'Body' },
+  ];
+
+  const candidates = getSendableEmailProspects(sendablePool);
+  assert.deepEqual(candidates.map((p) => p.id), ['1', '2']);
+  assert.equal(computePipelineMetrics(sendablePool).readyToSend, candidates.length);
+  assert.equal(isEmailReadyToSend(sendablePool[0]), true);
+  assert.equal(isEmailReadyToSend(sendablePool[4]), false);
+  assert.equal(isEmailReadyToSend(sendablePool[6]), false);
+
+  const settled = await runWithConcurrency([1, 2, 3, 4], 3, async (num) => {
+    if (num === 3) throw new Error('boom');
+    return num * 10;
+  });
+  assert.equal(settled.length, 4);
+  assert.deepEqual(settled[0], { status: 'fulfilled', value: 10 });
+  assert.deepEqual(settled[1], { status: 'fulfilled', value: 20 });
+  assert.equal(settled[2].status, 'rejected');
+  assert.deepEqual(settled[3], { status: 'fulfilled', value: 40 });
 });

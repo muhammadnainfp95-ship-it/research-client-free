@@ -45,6 +45,11 @@
           "type": "boolean",
           "description": "Whether discovered prospects automatically receive AI email drafts."
         },
+        "youtubeCommentStyle": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Custom instruction or template controlling AI-generated YouTube comments."
+        },
         "autopilotEnabled": {
           "type": "boolean",
           "description": "Whether hourly keyword rotation and scheduled email sending are armed."
@@ -64,8 +69,8 @@
         "emailsPerBatch": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 10,
-          "description": "Maximum drafted emails sent per scheduled Autopilot batch."
+          "maximum": 100,
+          "description": "Maximum drafted emails sent per scheduled Autopilot batch (100 = all at once)."
         },
         "keywordQueue": {
           "type": "array",
@@ -179,7 +184,7 @@
         "sourceEngine": {
           "type": "string",
           "description": "Search source that discovered the prospect.",
-          "enum": ["tavily", "exa", "firecrawl", "gemini_search", "gemini_tavily", "youtube", "instagram", "facebook", "sample"]
+          "enum": ["tavily", "exa", "firecrawl", "gemini_search", "gemini_tavily", "youtube", "instagram", "sample"]
         },
         "status": {
           "type": "string",
@@ -236,30 +241,40 @@
           "description": "ISO timestamp when Instagram DM was marked sent.",
           "maxLength": 40
         },
-        "facebookHandle": {
+        "youtubeChannelUrl": {
           "type": "string",
-          "description": "Facebook Page slug or numeric profile ID.",
+          "description": "Canonical YouTube channel URL for outreach commenting.",
+          "maxLength": 300
+        },
+        "youtubeHandle": {
+          "type": "string",
+          "description": "YouTube channel @handle or channel slug.",
           "maxLength": 100
         },
-        "facebookMessage": {
+        "youtubeComment": {
           "type": "string",
-          "description": "Personalized Facebook Messenger DM text.",
+          "description": "Customized YouTube comment draft or posted comment.",
           "maxLength": 1000
         },
-        "facebookStatus": {
+        "youtubeStatus": {
           "type": "string",
-          "description": "Facebook Messenger workflow status.",
-          "enum": ["none", "drafted", "sent"]
+          "description": "YouTube comment outreach status.",
+          "enum": ["none", "drafted", "commented"]
         },
-        "facebookSentAtIso": {
+        "youtubeCommentedAtIso": {
           "type": "string",
-          "description": "ISO timestamp when Facebook Messenger DM was sent or logged.",
+          "description": "ISO timestamp when YouTube comment was posted or logged.",
           "maxLength": 40
         },
-        "facebookPsid": {
+        "youtubeVideoId": {
           "type": "string",
-          "description": "Page-Scoped User ID (PSID) for direct Graph API Messenger sending.",
-          "maxLength": 64
+          "description": "YouTube video ID where the outreach comment was posted.",
+          "maxLength": 32
+        },
+        "youtubeCommentId": {
+          "type": "string",
+          "description": "YouTube comment thread ID returned by the YouTube Data API.",
+          "maxLength": 128
         },
         "createdAt": {
           "type": "string",
@@ -356,7 +371,7 @@
         "eventType": {
           "type": "string",
           "description": "Outreach log event type.",
-          "enum": ["sent", "replied", "failed", "ig_sent", "fb_sent"]
+          "enum": ["sent", "replied", "failed", "ig_sent", "yt_commented"]
         },
         "note": {
           "type": "string",

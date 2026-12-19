@@ -1,7 +1,7 @@
 import type { DiscoveredLead, DiscoverySource, SourceEngine } from '../types/agent.ts';
 import { deduplicateLeads, normalizeInstagramHandle } from './outreachLogic.ts';
 
-export type UnifiedChannelHint = 'youtube' | 'instagram' | 'facebook' | 'web' | '';
+export type UnifiedChannelHint = 'youtube' | 'instagram' | 'web' | '';
 
 export function resolveUnifiedSourceEngine(params: {
   channelHint?: string;
@@ -33,20 +33,9 @@ export function resolveUnifiedSourceEngine(params: {
     website.includes('instagram.com/') ||
     role.includes('instagram') ||
     role.includes('influencer') ||
-    (ig && !website && !sourceUrl.includes('facebook.com') && !role.includes('facebook'))
+    (ig && !website)
   ) {
     return 'instagram';
-  }
-
-  if (
-    hint === 'facebook' ||
-    sourceUrl.includes('facebook.com/') ||
-    sourceUrl.includes('fb.com/') ||
-    website.includes('facebook.com/') ||
-    website.includes('fb.com/') ||
-    role.includes('facebook')
-  ) {
-    return 'facebook';
   }
 
   if (hint === 'exa') {
@@ -92,7 +81,6 @@ export function summarizeDiscoveredChannels(
   for (const lead of leads) {
     if (lead.sourceEngine === 'youtube') active.add('YouTube');
     else if (lead.sourceEngine === 'instagram') active.add('Instagram');
-    else if (lead.sourceEngine === 'facebook') active.add('Facebook');
     else if (lead.sourceEngine === 'exa') active.add('Exa');
     else if (lead.sourceEngine === 'firecrawl') active.add('Firecrawl');
     else if (lead.sourceEngine === 'tavily') active.add('Tavily');
@@ -105,7 +93,6 @@ export function summarizeDiscoveredChannels(
   for (const src of sources) {
     if (src.engine === 'youtube') active.add('YouTube');
     else if (src.engine === 'instagram') active.add('Instagram');
-    else if (src.engine === 'facebook') active.add('Facebook');
     else if (src.engine === 'exa') active.add('Exa');
     else if (src.engine === 'firecrawl') active.add('Firecrawl');
     else if (src.engine === 'tavily') active.add('Tavily');
@@ -113,7 +100,7 @@ export function summarizeDiscoveredChannels(
       active.add('Gemini Search');
     }
   }
-  return ['YouTube', 'Instagram', 'Facebook', 'Exa', 'Firecrawl', 'Tavily', 'Gemini Search'].filter(
+  return ['YouTube', 'Exa', 'Firecrawl', 'Tavily', 'Gemini Search'].filter(
     (label) => active.has(label)
   );
 }

@@ -4,11 +4,14 @@ import {
   DEFAULT_GMAIL_TOKEN_TTL_MS,
   getNextRefreshDelayMs,
   isGmailTokenFresh,
+  isGoogleTokenUsable,
   readGmailSessionPrefs,
+  readPersistedGoogleSession,
   sanitizeEmailHint,
   shouldAttemptSilentRefresh,
   TOKEN_REFRESH_BUFFER_MS,
   writeGmailSessionPrefs,
+  writePersistedGoogleSession,
   type StorageLike,
 } from './gmailSessionLogic.ts';
 
@@ -19,6 +22,9 @@ function createMemoryStorage(): StorageLike & { store: Record<string, string> } 
     getItem: (k) => (k in store ? store[k] : null),
     setItem: (k, v) => {
       store[k] = v;
+    },
+    removeItem: (k) => {
+      delete store[k];
     },
   };
 }
@@ -32,6 +38,8 @@ test('isGmailTokenFresh accounts for buffer window', () => {
     isGmailTokenFresh(now + DEFAULT_GMAIL_TOKEN_TTL_MS, now, TOKEN_REFRESH_BUFFER_MS),
     true
   );
+  assert.equal(isGoogleTokenUsable(now + 2 * 60_000, now), true);
+  assert.equal(isGoogleTokenUsable(now + 5_000, now), false);
 });
 
 test('getNextRefreshDelayMs schedules 5 minutes before expiry with 30s floor', () => {
@@ -49,7 +57,6 @@ test('getNextRefreshDelayMs schedules 5 minutes before expiry with 30s floor', (
 test('shouldAttemptSilentRefresh requires user gesture and respects keepSignedIn, fresh token, and cooldown', () => {
   const now = 1_700_000_000_000;
 
-  // Never open an OAuth popup without an active user gesture
   assert.equal(
     shouldAttemptSilentRefresh({
       keepSignedIn: true,
@@ -76,7 +83,6 @@ test('shouldAttemptSilentRefresh requires user gesture and respects keepSignedIn
     true
   );
 
-  // Disabled when user turns off keepSignedIn
   assert.equal(
     shouldAttemptSilentRefresh({
       keepSignedIn: false,
@@ -90,7 +96,6 @@ test('shouldAttemptSilentRefresh requires user gesture and respects keepSignedIn
     false
   );
 
-  // Skipped when token is already fresh
   assert.equal(
     shouldAttemptSilentRefresh({
       keepSignedIn: true,
@@ -104,7 +109,6 @@ test('shouldAttemptSilentRefresh requires user gesture and respects keepSignedIn
     false
   );
 
-  // Respects cooldown after recent failure
   assert.equal(
     shouldAttemptSilentRefresh({
       keepSignedIn: true,
@@ -119,7 +123,6 @@ test('shouldAttemptSilentRefresh requires user gesture and respects keepSignedIn
     false
   );
 
-  // Retries once cooldown passes
   assert.equal(
     shouldAttemptSilentRefresh({
       keepSignedIn: true,
@@ -135,7 +138,7 @@ test('shouldAttemptSilentRefresh requires user gesture and respects keepSignedIn
   );
 });
 
-test('readGmailSessionPrefs & writeGmailSessionPrefs persist preferences without secrets', () => {
+test('readGmailSessionPrefs & persisted Google token session persist cleanly', () => {
   const storage = createMemoryStorage();
   const initial = readGmailSessionPrefs(storage);
   assert.deepEqual(initial, { keepSignedIn: true, emailHint: '' });
@@ -148,4 +151,17 @@ test('readGmailSessionPrefs & writeGmailSessionPrefs persist preferences without
   const saved = readGmailSessionPrefs(storage);
   assert.deepEqual(saved, { keepSignedIn: true, emailHint: 'founder@example.com' });
   assert.equal(sanitizeEmailHint('not-an-email'), '');
+
+  const now = 1_700_000_000_000;
+  writePersistedGoogleSession(storage, {
+    accessToken: 'ya29.test-token',
+    expiresAtMs: now + 30 * 60_000,
+    emailHint: 'Founder@Example.com',
+  });
+  const restored = readPersistedGoogleSession(storage, 'founder@example.com', now);
+  assert.equal(restored?.accessToken, 'ya29.test-token');
+  assert.equal(readPersistedGoogleSession(storage, 'other@example.com', now), null);
+
+  writePersistedGoogleSession(storage, null);
+  assert.equal(readPersistedGoogleSession(storage, 'founder@example.com', now), null);
 });

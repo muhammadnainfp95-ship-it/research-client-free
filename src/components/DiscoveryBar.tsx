@@ -2,7 +2,6 @@ import { useState } from 'react';
 import {
   ExternalLink,
   Globe,
-  Instagram,
   Layers,
   Loader2,
   Search,
@@ -20,6 +19,11 @@ interface DiscoveryBarProps {
   onChangeSearchProvider: (provider: SearchProvider) => void;
   autoDraft: boolean;
   onChangeAutoDraft: (checked: boolean) => void;
+  autoPostYouTube?: boolean;
+  onChangeAutoPostYouTube?: (checked: boolean) => void;
+  prioritizeFrequentCreators?: boolean;
+  onChangePrioritizeFrequentCreators?: (checked: boolean) => void;
+  hasGoogleToken?: boolean;
   tavilyConfigured: boolean;
   exaConfigured?: boolean;
   firecrawlConfigured?: boolean;
@@ -42,6 +46,11 @@ export function DiscoveryBar({
   onChangeSearchProvider,
   autoDraft,
   onChangeAutoDraft,
+  autoPostYouTube = false,
+  onChangeAutoPostYouTube,
+  prioritizeFrequentCreators = true,
+  onChangePrioritizeFrequentCreators,
+  hasGoogleToken = false,
   tavilyConfigured,
   exaConfigured = false,
   firecrawlConfigured = false,
@@ -60,12 +69,9 @@ export function DiscoveryBar({
 
   const isAllMode = searchProvider === 'all';
   const isYouTubeMode = searchProvider === 'youtube';
-  const isInstagramMode = searchProvider === 'instagram';
 
   const activeAllChannelsList = [
     'YouTube',
-    'Instagram',
-    'Facebook',
     ...(exaConfigured ? ['Exa'] : []),
     ...(firecrawlConfigured ? ['Firecrawl'] : []),
     ...(tavilyConfigured ? ['Tavily'] : []),
@@ -77,39 +83,6 @@ export function DiscoveryBar({
       aria-label="Customer discovery agent controls"
       className="bg-white border border-[#E2DFD7] rounded-xl p-5 space-y-4"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F5F4EF] border border-[#E2DFD7] rounded-lg max-w-full"
-          role="tablist"
-          aria-label="Discovery channel mode"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={isAllMode}
-            onClick={() => onChangeSearchProvider('all')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
-              isAllMode
-                ? 'bg-white text-[#141517] shadow-sm border border-[#E2DFD7]'
-                : 'text-zinc-600 hover:text-[#141517]'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
-            <span>All Channels</span>
-          </button>
-        </div>
-
-        <span className="text-xs text-zinc-500">
-          {isAllMode
-            ? `Searches ${activeAllChannelsList.join(', ')} all at once`
-            : isYouTubeMode
-            ? 'Discovers any YouTube channels + linked websites, emails & Instagram'
-            : isInstagramMode
-            ? 'Finds Instagram creators, @handles, link-in-bio sites & public collab emails'
-            : 'Live multi-engine web research & outreach'}
-        </span>
-      </div>
-
       <div className="flex flex-col lg:flex-row lg:items-end gap-3.5">
         <div className="flex-1 min-w-0 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
@@ -118,11 +91,9 @@ export function DiscoveryBar({
               className="block text-xs font-medium text-zinc-700"
             >
               {isAllMode
-                ? 'Keyword or target customer niche (searches all channels at once)'
+                ? 'Keyword or target customer niche (searches Web & YouTube channels)'
                 : isYouTubeMode
                 ? 'YouTube channel niche, creator type, or topic'
-                : isInstagramMode
-                ? 'Instagram influencer niche or topic'
                 : 'Target customer profile'}
             </label>
             {onQuickResearchKeyword && geminiConfigured && (
@@ -162,8 +133,6 @@ export function DiscoveryBar({
                   ? 'e.g. Math tutors, fitness coaches, coffee roasters, or SaaS founders'
                   : isYouTubeMode
                   ? 'e.g. Tech reviewers, fitness creators, coding tutors, or podcasts'
-                  : isInstagramMode
-                  ? 'e.g. Fitness coaches, skincare creators, or tech reviewers in Dubai'
                   : 'e.g. Independent specialty coffee roasters in Portland and Seattle'
               }
               maxLength={300}
@@ -190,11 +159,6 @@ export function DiscoveryBar({
                 className="w-4 h-4 text-red-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
               />
-            ) : isInstagramMode ? (
-              <Instagram
-                className="w-4 h-4 text-pink-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
             ) : (
               <Globe
                 className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -207,7 +171,7 @@ export function DiscoveryBar({
               onChange={(e) => onChangeSearchProvider(e.target.value as SearchProvider)}
               className="w-full h-10 pl-9 pr-3 text-sm font-medium text-[#141517] bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E]"
             >
-              <option value="all">All Channels (YT + IG + FB + Web)</option>
+              <option value="all">All Channels (Web + YouTube)</option>
               <option value="web_only">Web Search Only (All Web Engines)</option>
               <option value="exa">Exa Web Search</option>
               <option value="firecrawl">Firecrawl Search &amp; Scrape</option>
@@ -215,7 +179,6 @@ export function DiscoveryBar({
               <option value="tavily">Tavily Web Search</option>
               <option value="gemini_search">Gemini Web Search</option>
               <option value="youtube">YouTube Channels (Free)</option>
-              <option value="instagram">Instagram Influencers (Free)</option>
             </select>
           </div>
         </div>
@@ -243,15 +206,11 @@ export function DiscoveryBar({
                   ? 'Searching All Channels...'
                   : isYouTubeMode
                   ? 'Searching YouTube...'
-                  : isInstagramMode
-                  ? 'Searching Instagram...'
                   : 'Searching web...'
                 : isAllMode
                 ? 'Find All Prospects'
                 : isYouTubeMode
                 ? 'Find YouTube Channels'
-                : isInstagramMode
-                ? 'Find IG Influencers'
                 : 'Find Customers'}
             </span>
           </button>
@@ -259,15 +218,48 @@ export function DiscoveryBar({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-zinc-600">
-        <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={autoDraft}
-            onChange={(e) => onChangeAutoDraft(e.target.checked)}
-            className="w-4 h-4 rounded border-zinc-300 text-[#0F766E] focus:ring-[#0F766E]"
-          />
-          <span>Automatically draft personalized outreach emails &amp; IG DMs for new prospects</span>
-        </label>
+        <div className="flex flex-col gap-1.5">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={autoDraft}
+              onChange={(e) => onChangeAutoDraft(e.target.checked)}
+              className="w-4 h-4 rounded border-zinc-300 text-[#0F766E] focus:ring-[#0F766E]"
+            />
+            <span>Automatically draft personalized emails &amp; YouTube comments for new prospects</span>
+          </label>
+
+          {onChangeAutoPostYouTube && (isAllMode || isYouTubeMode) && (
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoPostYouTube}
+                onChange={(e) => onChangeAutoPostYouTube(e.target.checked)}
+                className="w-4 h-4 rounded border-zinc-300 text-red-600 focus:ring-red-600"
+              />
+              <span>
+                Automatically post custom YouTube comments on latest videos after search
+                {!hasGoogleToken && (
+                  <span className="text-amber-700"> (sign in with Google to post)</span>
+                )}
+              </span>
+            </label>
+          )}
+
+          {onChangePrioritizeFrequentCreators && (isAllMode || isYouTubeMode) && (
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={prioritizeFrequentCreators}
+                onChange={(e) => onChangePrioritizeFrequentCreators(e.target.checked)}
+                className="w-4 h-4 rounded border-zinc-300 text-[#0F766E] focus:ring-[#0F766E]"
+              />
+              <span>
+                Prioritize active creators who frequently upload videos
+              </span>
+            </label>
+          )}
+        </div>
 
         <div className="flex items-center gap-3">
           {discoveryProgress ? (
@@ -288,8 +280,6 @@ export function DiscoveryBar({
                   : 'Add FIRECRAWL_API_KEY in Settings > Secrets to enable Firecrawl'
                 : isYouTubeMode
                 ? 'Live free YouTube channel search + /about contact scan'
-                : isInstagramMode
-                ? 'Free Google & web creator search + Linktree/bio email scan'
                 : searchProvider === 'both'
                 ? tavilyConfigured
                   ? 'Dual engine: Tavily Web Search + Gemini Web & URL Context'
@@ -321,10 +311,6 @@ export function DiscoveryBar({
             const engineLabel =
               src.engine === 'youtube'
                 ? 'YouTube'
-                : src.engine === 'instagram'
-                ? 'Instagram'
-                : src.engine === 'facebook'
-                ? 'Facebook'
                 : src.engine === 'exa'
                 ? 'Exa'
                 : src.engine === 'firecrawl'

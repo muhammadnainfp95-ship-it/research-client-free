@@ -41,7 +41,7 @@ export function SentLogsView({
               Sent Outreach &amp; Reply Tracking
             </h2>
             <p className="text-xs text-zinc-600 mt-0.5">
-              Monitor sent Gmail threads and sync inbound customer replies.
+              Monitor sent Gmail threads, posted YouTube comments, and inbound customer replies.
             </p>
           </div>
 
@@ -94,22 +94,18 @@ export function SentLogsView({
               <tbody className="divide-y divide-[#E2DFD7] text-sm">
                 {sentProspects.map((p) => {
                   const hasEmailSent = p.status === 'sent' || p.status === 'replied';
-                  const hasIgSent = p.instagramStatus === 'sent';
-                  const hasFbSent = p.facebookStatus === 'sent';
-                  const displayDate = p.sentAtIso || p.facebookSentAtIso || p.instagramSentAtIso;
+                  const hasYtCommented = p.youtubeStatus === 'commented';
+                  const displayDate = p.sentAtIso || p.youtubeCommentedAtIso;
                   const recipientLabel =
                     p.email ||
-                    (p.facebookHandle
-                      ? `fb/${p.facebookHandle}`
-                      : p.facebookPsid
-                      ? `PSID ${p.facebookPsid}`
-                      : p.instagramHandle
-                      ? `@${p.instagramHandle}`
+                    (p.youtubeHandle
+                      ? p.youtubeHandle
+                      : p.youtubeChannelUrl
+                      ? p.youtubeChannelUrl.replace(/^https?:\/\/(www\.)?youtube\.com\//i, '')
                       : '—');
                   const statusParts: string[] = [];
                   if (hasEmailSent) statusParts.push('Email');
-                  if (hasFbSent) statusParts.push('FB DM');
-                  if (hasIgSent) statusParts.push('IG DM');
+                  if (hasYtCommented) statusParts.push('YT Comment');
                   const statusLabel =
                     p.status === 'replied'
                       ? 'Replied'
@@ -133,10 +129,8 @@ export function SentLogsView({
                       <td className="py-2.5 px-3 text-xs text-zinc-700 max-w-[260px] truncate">
                         {hasEmailSent
                           ? p.emailSubject
-                          : hasFbSent
-                          ? `FB DM: ${p.facebookMessage ?? ''}`
-                          : hasIgSent
-                          ? `IG DM: ${p.instagramMessage}`
+                          : hasYtCommented
+                          ? `YT Comment: ${p.youtubeComment ?? ''}`
                           : p.emailSubject}
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
@@ -175,10 +169,8 @@ export function SentLogsView({
                   <div className="text-[#141517] font-medium truncate">
                     {log.eventType === 'replied'
                       ? `Reply received from ${log.companyName}`
-                      : log.eventType === 'fb_sent'
-                      ? `Facebook Messenger sent to ${log.companyName}`
-                      : log.eventType === 'ig_sent'
-                      ? `Instagram DM sent to ${log.companyName}`
+                      : log.eventType === 'yt_commented'
+                      ? `YouTube comment posted on ${log.companyName}`
                       : log.eventType === 'failed'
                       ? `Send failed for ${log.companyName}`
                       : `Email sent to ${log.companyName}`}

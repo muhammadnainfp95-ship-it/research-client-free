@@ -51,7 +51,6 @@ const IGNORED_EMAIL_DOMAINS = [
   'fontawesome.com',
   'apple.com',
   'microsoft.com',
-  'facebook.com',
   'instagram.com',
   'twitter.com',
   'x.com',
@@ -222,6 +221,19 @@ export function extractInstagramHandleFromHtml(html: string): string {
   for (const m of matches) {
     const handle = normalizeInstagramHandle(m[0] ?? '');
     if (handle) return handle;
+  }
+  return '';
+}
+
+export function extractYouTubeChannelFromHtml(html: string): string {
+  if (!html) return '';
+  const matches = html.matchAll(
+    /(?:https?:\/\/)?(?:www\.)?youtube\.com\/(?:@[a-zA-Z0-9._-]{2,80}|channel\/UC[a-zA-Z0-9_-]{18,30}|c\/[a-zA-Z0-9._-]{2,80}|user\/[a-zA-Z0-9._-]{2,80})/gi
+  );
+  for (const m of matches) {
+    const raw = (m[0] ?? '').trim();
+    if (!raw) continue;
+    return /^https?:\/\//i.test(raw) ? raw.replace(/^http:\/\//i, 'https://') : `https://${raw}`;
   }
   return '';
 }

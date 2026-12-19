@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { Campaign, SearchProvider } from '../types/agent.ts';
+import { DEFAULT_YOUTUBE_COMMENT_STYLE } from '../utils/youtubeHelpers.ts';
 
 interface CampaignSetupViewProps {
   campaign: Campaign;
@@ -21,6 +22,9 @@ export function CampaignSetupView({
   const [name, setName] = useState(campaign.name);
   const [targetAudience, setTargetAudience] = useState(campaign.targetAudience);
   const [offerSummary, setOfferSummary] = useState(campaign.offerSummary);
+  const [youtubeCommentStyle, setYoutubeCommentStyle] = useState(
+    campaign.youtubeCommentStyle || DEFAULT_YOUTUBE_COMMENT_STYLE
+  );
   const [senderName, setSenderName] = useState(campaign.senderName);
   const [searchProvider, setSearchProvider] = useState<SearchProvider>(campaign.searchProvider);
   const [autoDraft, setAutoDraft] = useState(campaign.autoDraft);
@@ -32,6 +36,7 @@ export function CampaignSetupView({
     setName(campaign.name);
     setTargetAudience(campaign.targetAudience);
     setOfferSummary(campaign.offerSummary);
+    setYoutubeCommentStyle(campaign.youtubeCommentStyle || DEFAULT_YOUTUBE_COMMENT_STYLE);
     setSenderName(campaign.senderName);
     setSearchProvider(campaign.searchProvider);
     setAutoDraft(campaign.autoDraft);
@@ -55,6 +60,7 @@ export function CampaignSetupView({
         name: name.trim(),
         targetAudience: targetAudience.trim(),
         offerSummary: offerSummary.trim(),
+        youtubeCommentStyle: youtubeCommentStyle.trim() || DEFAULT_YOUTUBE_COMMENT_STYLE,
         senderName: senderName.trim(),
         searchProvider,
         autoDraft,
@@ -142,6 +148,39 @@ export function CampaignSetupView({
           />
         </div>
 
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="setup-yt-style" className="block text-xs font-medium text-zinc-700">
+              YouTube Comment Style &amp; Custom Template
+            </label>
+            <button
+              type="button"
+              onClick={() => setYoutubeCommentStyle(DEFAULT_YOUTUBE_COMMENT_STYLE)}
+              className="text-[11px] font-medium text-[#0F766E] hover:underline"
+            >
+              Reset default
+            </button>
+          </div>
+          <textarea
+            id="setup-yt-style"
+            rows={3}
+            value={youtubeCommentStyle}
+            onChange={(e) => setYoutubeCommentStyle(e.target.value)}
+            placeholder="Describe how Gemini writes comments, or write an exact template with {name}, {company}, {channel}, {video}, {sender}, {offer}"
+            maxLength={500}
+            className="w-full p-3 text-xs sm:text-sm bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E] focus:bg-white leading-relaxed"
+          />
+          <p className="text-[11px] text-zinc-500 leading-relaxed">
+            Use freeform tone/angle instructions for AI generation, or insert template placeholders (
+            <span className="font-mono">{'{name}'}</span>,{' '}
+            <span className="font-mono">{'{company}'}</span>,{' '}
+            <span className="font-mono">{'{channel}'}</span>,{' '}
+            <span className="font-mono">{'{video}'}</span>,{' '}
+            <span className="font-mono">{'{sender}'}</span>,{' '}
+            <span className="font-mono">{'{offer}'}</span>) for exact deterministic comments across manual and Autopilot outreach.
+          </p>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
           <div className="space-y-1.5">
             <label htmlFor="setup-engine" className="block text-xs font-medium text-zinc-700">
@@ -153,7 +192,7 @@ export function CampaignSetupView({
               onChange={(e) => setSearchProvider(e.target.value as SearchProvider)}
               className="w-full h-10 px-3 text-sm bg-[#FAF9F5] border border-[#E2DFD7] rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700/20 focus:border-[#0F766E]"
             >
-              <option value="all">All Channels (YT + IG + FB + Web)</option>
+              <option value="all">All Channels (Web + YouTube)</option>
               <option value="web_only">Web Search Only (All Web Engines)</option>
               <option value="exa">Exa Web Search</option>
               <option value="firecrawl">Firecrawl Search &amp; Scrape</option>
@@ -161,7 +200,6 @@ export function CampaignSetupView({
               <option value="tavily">Tavily Web Search (Free tier)</option>
               <option value="gemini_search">Gemini Web Search (Free built-in)</option>
               <option value="youtube">YouTube Channels (Free)</option>
-              <option value="instagram">Instagram Influencers (Free)</option>
             </select>
           </div>
 
@@ -172,7 +210,7 @@ export function CampaignSetupView({
               onChange={(e) => setAutoDraft(e.target.checked)}
               className="w-4 h-4 rounded border-zinc-300 text-[#0F766E] focus:ring-[#0F766E]"
             />
-            <span>Auto-draft personalized emails on discovery</span>
+            <span>Auto-draft personalized emails &amp; YT comments on discovery</span>
           </label>
         </div>
 
@@ -191,29 +229,6 @@ export function CampaignSetupView({
       </form>
 
       <div className="space-y-4 h-fit">
-        <div className="bg-white border border-[#E2DFD7] rounded-xl p-6 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-sm font-semibold text-[#141517]">
-              Portfolio Proof in Profile
-            </h3>
-            <span className="text-[11px] font-medium text-[#0F766E] bg-teal-50 border border-teal-200 px-2 py-0.5 rounded">
-              Make.com
-            </span>
-          </div>
-          <p className="text-xs font-semibold text-[#141517]">
-            Autonomous YouTube Lecture Comment AI Agent
-          </p>
-          <p className="text-xs text-zinc-600 leading-relaxed">
-            Built with Make.com AI Agent (tool-calling engine) &amp; YouTube Data API v3 for
-            educational channels and creators.
-          </p>
-          <ul className="text-xs text-zinc-600 space-y-1.5 list-disc pl-4">
-            <li>Multilingual replies in English, Urdu script, and Roman Urdu</li>
-            <li>Dynamic Reply + Auto-Like positive engagement tool routing</li>
-            <li>Zero-hallucination, thread isolation, and spam/toxicity safety guardrails</li>
-          </ul>
-        </div>
-
         <div className="bg-white border border-[#E2DFD7] rounded-xl p-6 space-y-4">
           <h3 className="font-display text-sm font-semibold text-[#141517]">
             Search &amp; AI Stack Configuration
@@ -259,8 +274,8 @@ export function CampaignSetupView({
             </div>
             <div className="py-3 flex items-center justify-between gap-2">
               <div>
-                <p className="font-medium text-[#141517]">Gmail &amp; IG Outreach</p>
-                <p className="text-zinc-500">Direct Gmail send + IG DM helper</p>
+                <p className="font-medium text-[#141517]">Gmail &amp; YouTube Outreach</p>
+                <p className="text-zinc-500">Direct Gmail email send &amp; YouTube Data API comments</p>
               </div>
               <span className="font-medium text-zinc-700">Free</span>
             </div>

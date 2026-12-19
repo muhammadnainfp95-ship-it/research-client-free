@@ -1,9 +1,11 @@
 import { useEffect } from 'react';
-import { Loader2, Mail, X } from 'lucide-react';
+import { Loader2, Mail, MessageSquare, X } from 'lucide-react';
 import type { Prospect } from '../types/agent.ts';
+import { extractYouTubeHandle } from '../utils/youtubeHelpers.ts';
 
 interface SendConfirmationModalProps {
   prospects: Prospect[];
+  youtubeProspects?: Prospect[];
   senderEmail: string;
   hasGmailToken: boolean;
   isSending: boolean;
@@ -15,6 +17,7 @@ interface SendConfirmationModalProps {
 
 export function SendConfirmationModal({
   prospects,
+  youtubeProspects = [],
   senderEmail,
   hasGmailToken,
   isSending,
@@ -23,7 +26,7 @@ export function SendConfirmationModal({
   onConfirmSend,
   onConnectGmail,
 }: SendConfirmationModalProps) {
-  const isOpen = prospects.length > 0;
+  const isOpen = prospects.length > 0 || youtubeProspects.length > 0;
   useEffect(() => {
     if (!isOpen || isSending) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -34,6 +37,34 @@ export function SendConfirmationModal({
   }, [isOpen, isSending, onCancel]);
 
   if (!isOpen) return null;
+
+  const emailIds = new Set(prospects.map((p) => p.id));
+  const ytMap = new Map(youtubeProspects.map((p) => [p.id, p]));
+  const combinedList: Prospect[] = [...prospects];
+  for (const ytP of youtubeProspects) {
+    if (!emailIds.has(ytP.id)) {
+      combinedList.push(ytP);
+    }
+  }
+
+  const emailCount = prospects.length;
+  const ytCount = youtubeProspects.length;
+
+  const summaryParts: string[] = [];
+  if (emailCount > 0) summaryParts.push(`${emailCount} ${emailCount === 1 ? 'email' : 'emails'}`);
+  if (ytCount > 0) summaryParts.push(`${ytCount} YT ${ytCount === 1 ? 'comment' : 'comments'}`);
+
+  const confirmLabel = isSending
+    ? 'Sending All at Once...'
+    : emailCount > 0 && ytCount > 0
+    ? `Send All (${emailCount} Emails + ${ytCount} YT Comments)`
+    : emailCount === 1
+    ? 'Send Email'
+    : emailCount > 1
+    ? `Send All ${emailCount} Emails at Once`
+    : ytCount === 1
+    ? 'Post YouTube Comment'
+    : `Post All ${ytCount} YT Comments at Once`;
 
   return (
     <div
@@ -46,12 +77,14 @@ export function SendConfirmationModal({
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1">
             <h2 id="confirm-send-title" className="font-display text-lg font-semibold text-[#141517]">
-              Confirm Gmail Outreach ({prospects.length} {prospects.length === 1 ? 'email' : 'emails'})
+              Confirm All-at-Once Outreach ({summaryParts.join(' · ')})
             </h2>
             <p className="text-sm text-zinc-600">
               {hasGmailToken
-                ? `These messages will be sent directly from ${senderEmail || 'your Gmail account'}.`
-                : 'Connect your Google account with Gmail permission before sending.'}
+                ? `All ${summaryParts.join(' and ')} will dispatch simultaneously via ${
+                    senderEmail || 'your Google account'
+                  }.`
+                : 'Connect your Google account with Gmail & YouTube permissions before sending.'}
             </p>
           </div>
           <button
@@ -66,17 +99,32 @@ export function SendConfirmationModal({
         </div>
 
         <div className="max-h-64 overflow-y-auto border border-[#E2DFD7] bg-[#FAF9F5] rounded-lg divide-y divide-[#E2DFD7]">
-          {prospects.map((p) => (
-            <div key={p.id} className="p-3 space-y-1 text-sm">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-[#141517] truncate">{p.companyName}</span>
-                <span className="font-mono text-xs text-zinc-600 truncate">{p.email}</span>
+          {combinedList.map((p) => {
+            const hasEmail = emailIds.has(p.id);
+            const ytItem = ytMap.get(p.id);
+            const ytHandle = ytItem?.youtubeHandle || extractYouTubeHandle(ytItem?.youtubeChannelUrl ?? '');
+            return (
+              <div key={p.id} className="p-3 space-y-1 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[#141517] truncate">{p.companyName}</span>
+                  <span className="font-mono text-xs text-zinc-600 truncate">
+                    {hasEmail ? p.email : ytHandle || ytItem?.youtubeChannelUrl || ''}
+                  </span>
+                </div>
+                {hasEmail && (
+                  <p className="text-xs text-zinc-600 truncate">
+                    Email: <span className="text-[#141517]">{p.emailSubject}</span>
+                  </p>
+                )}
+                {ytItem && (
+                  <p className="text-xs text-red-700 truncate">
+                    YT Comment ({ytHandle || 'channel'}):{' '}
+                    <span className="text-[#141517]">{ytItem.youtubeComment}</span>
+                  </p>
+                )}
               </div>
-              <p className="text-xs text-zinc-600 truncate">
-                Subject: <span className="text-[#141517]">{p.emailSubject}</span>
-              </p>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {sendProgress && (
@@ -102,14 +150,12 @@ export function SendConfirmationModal({
             >
               {isSending ? (
                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : (
+              ) : emailCount > 0 ? (
                 <Mail className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <MessageSquare className="w-4 h-4" aria-hidden="true" />
               )}
-              <span>
-                {isSending
-                  ? 'Sending...'
-                  : `Send ${prospects.length} ${prospects.length === 1 ? 'Email' : 'Emails'}`}
-              </span>
+              <span>{confirmLabel}</span>
             </button>
           ) : (
             <button
@@ -117,7 +163,7 @@ export function SendConfirmationModal({
               onClick={onConnectGmail}
               className="h-10 px-5 text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              Connect Gmail to Send
+              Connect Google to Send
             </button>
           )}
         </div>

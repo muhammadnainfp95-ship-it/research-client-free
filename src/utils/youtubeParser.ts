@@ -7,6 +7,7 @@ export interface YouTubeChannelCandidate {
   handle: string;
   descriptionSnippet: string;
   subscriberHint: string;
+  videoCountHint?: string;
 }
 
 export interface YouTubeAboutDetails {
@@ -26,8 +27,6 @@ const SOCIAL_DOMAINS = [
   'youtu.be',
   'instagram.com',
   'instagr.am',
-  'facebook.com',
-  'fb.com',
   'twitter.com',
   'x.com',
   'tiktok.com',
@@ -113,7 +112,7 @@ export function parseYouTubeSearchChannels(html: string, limit = 8): YouTubeChan
             title?: { simpleText?: string };
             navigationEndpoint?: { browseEndpoint?: { canonicalBaseUrl?: string } };
             subscriberCountText?: { simpleText?: string };
-            videoCountText?: { runs?: Array<{ text?: string }> };
+            videoCountText?: { simpleText?: string; runs?: Array<{ text?: string }> };
             descriptionSnippet?: { runs?: Array<{ text?: string }> };
           }
         | undefined;
@@ -136,6 +135,9 @@ export function parseYouTubeSearchChannels(html: string, limit = 8): YouTubeChan
 
       const rawSubHint = (ch.subscriberCountText?.simpleText ?? '').trim();
       const subscriberHint = rawSubHint.startsWith('@') ? '' : rawSubHint;
+      const videoCountHint =
+        (ch.videoCountText?.simpleText ?? '').trim() ||
+        (ch.videoCountText?.runs ?? []).map((r) => r.text ?? '').join('').trim();
 
       results.push({
         channelId: ch.channelId,
@@ -144,6 +146,7 @@ export function parseYouTubeSearchChannels(html: string, limit = 8): YouTubeChan
         handle,
         descriptionSnippet,
         subscriberHint,
+        ...(videoCountHint ? { videoCountHint } : {}),
       });
 
       if (results.length >= limit) {
@@ -254,4 +257,194 @@ export function parseYouTubeAboutPage(html: string): YouTubeAboutDetails {
     email,
     externalLinks: externalLinks.slice(0, 6),
   };
+}
+
+export interface YouTubeRssUploadStats {
+  latestVideoId: string;
+  latestVideoTitle: string;
+  latestVideoPublishedIso: string;
+  recentUploadCount30d: number;
+  recentUploadCount90d: number;
+  totalFeedEntries: number;
+  avgDaysBetweenUploads: number | null;
+  isFrequentUploader: boolean;
+  isDormant: boolean;
+  uploadFrequencyLabel: string;
+  activityScore: number;
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim();
+}
+
+export function parseVideoCountNumber(rawText: string | undefined): number {
+  if (!rawText) return 0;
+  const match = rawText.trim().match(/([\d.,]+)\s*([kmb])?/i);
+  if (!match) return 0;
+  const num = Number(match[1].replace(/,/g, ''));
+  if (!Number.isFinite(num)) return 0;
+  const suffix = (match[2] ?? '').toLowerCase();
+  if (suffix === 'k') return Math.round(num * 1_000);
+  if (suffix === 'm') return Math.round(num * 1_000_000);
+  if (suffix === 'b') return Math.round(num * 1_000_000_000);
+  return Math.round(num);
+}
+
+export function parseYouTubeRssUploadStats(
+  xml: string,
+  nowMs = Date.now()
+): YouTubeRssUploadStats {
+  const empty: YouTubeRssUploadStats = {
+    latestVideoId: '',
+    latestVideoTitle: '',
+    latestVideoPublishedIso: '',
+    recentUploadCount30d: 0,
+    recentUploadCount90d: 0,
+    totalFeedEntries: 0,
+    avgDaysBetweenUploads: null,
+    isFrequentUploader: false,
+    isDormant: false,
+    uploadFrequencyLabel: '',
+    activityScore: 0,
+  };
+  if (!xml) return empty;
+
+  const entryMatches = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)];
+  if (entryMatches.length === 0) return empty;
+
+  const entries: Array<{ videoId: string; title: string; publishedMs: number; publishedIso: string }> = [];
+  for (const match of entryMatches) {
+    const block = match[1] ?? '';
+    const vidMatch = block.match(/<yt:videoId>([a-zA-Z0-9_-]{11})<\/yt:videoId>/);
+    const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/);
+    const pubMatch = block.match(/<published>([^<]+)<\/published>/);
+    const videoId = vidMatch?.[1] ?? '';
+    if (!videoId) continue;
+    const publishedIso = (pubMatch?.[1] ?? '').trim();
+    const publishedMs = publishedIso ? Date.parse(publishedIso) : NaN;
+    entries.push({
+      videoId,
+      title: decodeXmlEntities(titleMatch?.[1] ?? '').slice(0, 180),
+      publishedMs,
+      publishedIso,
+    });
+  }
+
+  if (entries.length === 0) return empty;
+
+  entries.sort((a, b) => {
+    const am = Number.isFinite(a.publishedMs) ? a.publishedMs : 0;
+    const bm = Number.isFinite(b.publishedMs) ? b.publishedMs : 0;
+    return bm - am;
+  });
+
+  const latest = entries[0];
+  const dayMs = 86_400_000;
+  const validDates = entries
+    .map((e) => e.publishedMs)
+    .filter((ms) => Number.isFinite(ms) && ms <= nowMs + dayMs);
+
+  const recentUploadCount30d = validDates.filter((ms) => nowMs - ms <= 30 * dayMs).length;
+  const recentUploadCount90d = validDates.filter((ms) => nowMs - ms <= 90 * dayMs).length;
+
+  let avgDaysBetweenUploads: number | null = null;
+  if (validDates.length >= 2) {
+    const newest = validDates[0];
+    const oldest = validDates[validDates.length - 1];
+    const spanDays = Math.max(1, (newest - oldest) / dayMs);
+    avgDaysBetweenUploads = Number((spanDays / (validDates.length - 1)).toFixed(1));
+  }
+
+  const latestAgeDays = Number.isFinite(latest.publishedMs)
+    ? Math.max(0, (nowMs - latest.publishedMs) / dayMs)
+    : Infinity;
+
+  const isDormant = latestAgeDays > 180;
+  const isFrequentUploader =
+    !isDormant &&
+    (recentUploadCount30d >= 2 ||
+      (recentUploadCount90d >= 4 && avgDaysBetweenUploads !== null && avgDaysBetweenUploads <= 21) ||
+      (latestAgeDays <= 14 && entries.length >= 3 && (avgDaysBetweenUploads ?? 99) <= 21));
+
+  let uploadFrequencyLabel = '';
+  if (isDormant) {
+    uploadFrequencyLabel = 'Inactive (180d+ ago)';
+  } else if (recentUploadCount30d >= 12 || (avgDaysBetweenUploads !== null && avgDaysBetweenUploads <= 2.5)) {
+    uploadFrequencyLabel = 'Uploads multiple times/wk';
+  } else if (recentUploadCount30d >= 4 || (avgDaysBetweenUploads !== null && avgDaysBetweenUploads <= 8.5)) {
+    uploadFrequencyLabel = 'Uploads weekly+';
+  } else if (recentUploadCount30d >= 2 || (avgDaysBetweenUploads !== null && avgDaysBetweenUploads <= 18)) {
+    uploadFrequencyLabel = 'Uploads ~2x/month';
+  } else if (recentUploadCount90d >= 2) {
+    uploadFrequencyLabel = 'Uploads monthly';
+  } else if (entries.length > 0) {
+    uploadFrequencyLabel = 'Occasional uploads';
+  }
+
+  let activityScore = 0;
+  if (!isDormant) {
+    activityScore += recentUploadCount30d * 20;
+    activityScore += recentUploadCount90d * 5;
+    if (latestAgeDays <= 7) activityScore += 25;
+    else if (latestAgeDays <= 30) activityScore += 15;
+    else if (latestAgeDays <= 90) activityScore += 5;
+    if (avgDaysBetweenUploads !== null && avgDaysBetweenUploads <= 7) activityScore += 20;
+    else if (avgDaysBetweenUploads !== null && avgDaysBetweenUploads <= 14) activityScore += 10;
+  } else {
+    activityScore = -50;
+  }
+
+  return {
+    latestVideoId: latest.videoId,
+    latestVideoTitle: latest.title,
+    latestVideoPublishedIso: latest.publishedIso,
+    recentUploadCount30d,
+    recentUploadCount90d,
+    totalFeedEntries: entries.length,
+    avgDaysBetweenUploads,
+    isFrequentUploader,
+    isDormant,
+    uploadFrequencyLabel,
+    activityScore,
+  };
+}
+
+export function rankYouTubeChannelsByActivity<
+  T extends {
+    candidate: { videoCountHint?: string };
+    about: { videoCount?: string };
+    rssStats?: YouTubeRssUploadStats | null;
+  }
+>(channels: T[], prioritizeFrequentUploaders = true): T[] {
+  if (!prioritizeFrequentUploaders || channels.length <= 1) return channels;
+
+  const nonZero = channels.filter((ch) => {
+    const rawCount = (ch.about.videoCount || ch.candidate.videoCountHint || '').trim();
+    if (/^0\b/i.test(rawCount)) return false;
+    return true;
+  });
+
+  const pool = nonZero.length > 0 ? nonZero : channels;
+  const activePool = pool.filter((ch) => !ch.rssStats?.isDormant);
+  const effectivePool = activePool.length > 0 ? activePool : pool;
+
+  return [...effectivePool].sort((a, b) => {
+    const aFreq = a.rssStats?.isFrequentUploader ? 1 : 0;
+    const bFreq = b.rssStats?.isFrequentUploader ? 1 : 0;
+    if (aFreq !== bFreq) return bFreq - aFreq;
+
+    const aScore = a.rssStats?.activityScore ?? 0;
+    const bScore = b.rssStats?.activityScore ?? 0;
+    if (aScore !== bScore) return bScore - aScore;
+
+    const aVideos = parseVideoCountNumber(a.about.videoCount || a.candidate.videoCountHint);
+    const bVideos = parseVideoCountNumber(b.about.videoCount || b.candidate.videoCountHint);
+    return bVideos - aVideos;
+  });
 }

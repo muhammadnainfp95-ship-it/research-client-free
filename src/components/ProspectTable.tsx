@@ -1,7 +1,11 @@
 import { ExternalLink, Mail, Search, Sparkles } from 'lucide-react';
 import type { Prospect } from '../types/agent.ts';
-import { isValidEmail, toSafeExternalHref } from '../utils/outreachLogic.ts';
-import { extractFacebookHandleFromProspect } from '../utils/facebookHelpers.ts';
+import { getSendableEmailProspects, isValidEmail, toSafeExternalHref } from '../utils/outreachLogic.ts';
+import {
+  extractYouTubeChannelFromProspect,
+  extractYouTubeHandle,
+  filterSendableYouTubeProspects,
+} from '../utils/youtubeHelpers.ts';
 
 interface ProspectTableProps {
   prospects: Prospect[];
@@ -17,12 +21,15 @@ interface ProspectTableProps {
   onBatchFindEmails?: () => void;
   onBatchDraft: () => void;
   onBatchSend: () => void;
+  onBatchSendAllReady?: () => void;
   onLoadSampleLeads: () => void;
   isLoading: boolean;
   isDraftingBatch: boolean;
   isFindingEmailsBatch?: boolean;
   isSplitOpen?: boolean;
   showStatusTabs?: boolean;
+  campaignReadyEmailCount?: number;
+  campaignReadyYouTubeCount?: number;
   emptyTitle?: string;
   emptyDescription?: string;
 }
@@ -61,12 +68,15 @@ export function ProspectTable({
   onBatchFindEmails,
   onBatchDraft,
   onBatchSend,
+  onBatchSendAllReady,
   onLoadSampleLeads,
   isLoading,
   isDraftingBatch,
   isFindingEmailsBatch = false,
   isSplitOpen = false,
   showStatusTabs = true,
+  campaignReadyEmailCount,
+  campaignReadyYouTubeCount,
   emptyTitle = 'No prospects in this view yet',
   emptyDescription = 'Run the customer discovery agent above to search the web for matching businesses, or load sample leads to test the workflow.',
 }: ProspectTableProps) {
@@ -75,23 +85,20 @@ export function ProspectTable({
 
   const selectedProspects = prospects.filter((p) => selectedIds.includes(p.id));
   const selectedMissingEmailCount = selectedProspects.filter((p) => !isValidEmail(p.email)).length;
-  const sendableSelectedCount = selectedProspects.filter(
-    (p) =>
-      isValidEmail(p.email) &&
-      p.emailSubject.trim() &&
-      p.emailBody.trim() &&
-      p.status !== 'sent' &&
-      p.status !== 'replied'
-  ).length;
+  const sendableSelectedCount = getSendableEmailProspects(selectedProspects).length;
+  const sendableAllCount =
+    campaignReadyEmailCount ?? getSendableEmailProspects(prospects).length;
+  const ytReadyAllCount =
+    campaignReadyYouTubeCount ?? filterSendableYouTubeProspects(prospects).length;
+  const ytReadySelectedCount = filterSendableYouTubeProspects(selectedProspects).length;
+  const combinedReadyAllCount = sendableAllCount + ytReadyAllCount;
+  const combinedReadySelectedCount = sendableSelectedCount + ytReadySelectedCount;
 
   const filterOptions = [
     { id: 'all', label: 'All' },
     { id: 'discovered', label: 'Discovered' },
     { id: 'drafted', label: 'Draft ready' },
-    { id: 'has_ig', label: 'Has IG' },
     { id: 'youtube', label: 'YouTube' },
-    { id: 'instagram', label: 'Instagram' },
-    { id: 'facebook', label: 'Facebook' },
     { id: 'sent', label: 'Sent' },
     { id: 'replied', label: 'Replied' },
   ];
@@ -141,46 +148,71 @@ export function ProspectTable({
           )}
         </div>
 
-        {selectedProspects.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <span className="font-mono text-xs text-zinc-600 tabular-nums mr-1">
-              {selectedProspects.length} selected
-            </span>
-            {onBatchFindEmails && selectedMissingEmailCount > 0 && (
-              <button
-                type="button"
-                onClick={onBatchFindEmails}
-                disabled={isFindingEmailsBatch || isDraftingBatch}
-                className="h-9 px-3 text-xs font-medium text-[#0F766E] bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                <Search className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>
-                  {isFindingEmailsBatch
-                    ? 'Finding emails...'
-                    : `Find Emails (${selectedMissingEmailCount})`}
-                </span>
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onBatchSendAllReady && combinedReadyAllCount > 0 && selectedProspects.length === 0 && (
             <button
               type="button"
-              onClick={onBatchDraft}
-              disabled={isDraftingBatch || isFindingEmailsBatch}
-              className="h-9 px-3 text-xs font-medium text-[#141517] bg-[#F5F4EF] hover:bg-[#EAE7DF] border border-[#D6D3CB] rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
-              <span>{isDraftingBatch ? 'Drafting...' : 'Draft Emails'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onBatchSend}
-              disabled={sendableSelectedCount === 0}
-              className="h-9 px-3.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              onClick={onBatchSendAllReady}
+              className="h-9 px-3.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Send via Gmail ({sendableSelectedCount})</span>
+              <span>
+                {sendableAllCount > 0 && ytReadyAllCount > 0
+                  ? `Send All Ready (${sendableAllCount}E · ${ytReadyAllCount}YT)`
+                  : sendableAllCount > 0
+                  ? `Send All Ready (${sendableAllCount})`
+                  : `Post All YT Ready (${ytReadyAllCount})`}
+              </span>
             </button>
-          </div>
-        )}
+          )}
+
+          {selectedProspects.length > 0 && (
+            <>
+              <span className="font-mono text-xs text-zinc-600 tabular-nums mr-1">
+                {selectedProspects.length} selected
+              </span>
+              {onBatchFindEmails && selectedMissingEmailCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onBatchFindEmails}
+                  disabled={isFindingEmailsBatch || isDraftingBatch}
+                  className="h-9 px-3 text-xs font-medium text-[#0F766E] bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    {isFindingEmailsBatch
+                      ? 'Finding emails...'
+                      : `Find Emails (${selectedMissingEmailCount})`}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onBatchDraft}
+                disabled={isDraftingBatch || isFindingEmailsBatch}
+                className="h-9 px-3 text-xs font-medium text-[#141517] bg-[#F5F4EF] hover:bg-[#EAE7DF] border border-[#D6D3CB] rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
+                <span>{isDraftingBatch ? 'Drafting...' : 'Draft Emails'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onBatchSend}
+                disabled={combinedReadySelectedCount === 0}
+                className="h-9 px-3.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {sendableSelectedCount > 0 && ytReadySelectedCount > 0
+                    ? `Send Selected (${sendableSelectedCount}E · ${ytReadySelectedCount}YT)`
+                    : sendableSelectedCount > 0
+                    ? `Send Selected (${sendableSelectedCount})`
+                    : `Post YT Selected (${ytReadySelectedCount})`}
+                </span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {isLoading ? (
@@ -269,10 +301,6 @@ export function ProspectTable({
                           <span className="shrink-0">
                             {p.sourceEngine === 'youtube'
                               ? 'YouTube'
-                              : p.sourceEngine === 'instagram'
-                              ? 'Instagram'
-                              : p.sourceEngine === 'facebook'
-                              ? 'Facebook'
                               : p.sourceEngine === 'exa'
                               ? 'Exa'
                               : p.sourceEngine === 'firecrawl'
@@ -283,7 +311,7 @@ export function ProspectTable({
                               ? 'Tavily'
                               : p.sourceEngine === 'gemini_search'
                               ? 'Google Search'
-                              : 'Sample'}
+                              : 'Web'}
                           </span>
                         </div>
                       </button>
@@ -299,7 +327,9 @@ export function ProspectTable({
                         }`}
                       >
                         {(() => {
-                          const fbHandle = extractFacebookHandleFromProspect(p);
+                          const ytChannelUrl = extractYouTubeChannelFromProspect(p);
+                          const ytHandle =
+                            p.youtubeHandle || extractYouTubeHandle(ytChannelUrl);
                           return (
                             <>
                               <div
@@ -307,24 +337,21 @@ export function ProspectTable({
                                   emailOk ? 'text-zinc-600 truncate' : 'text-amber-700 truncate'
                                 }
                               >
-                                {p.email || (p.instagramHandle || fbHandle ? 'No email' : 'No email found yet')}
+                                {p.email ||
+                                  (ytHandle
+                                    ? 'No email'
+                                    : 'No email found yet')}
                               </div>
-                              {p.instagramHandle && (
+                              {ytHandle && (
                                 <div
                                   className={`truncate ${
-                                    p.instagramStatus === 'sent' ? 'text-emerald-700' : 'text-[#0F766E]'
+                                    p.youtubeStatus === 'commented'
+                                      ? 'text-emerald-700'
+                                      : 'text-red-600'
                                   }`}
                                 >
-                                  @{p.instagramHandle}
-                                </div>
-                              )}
-                              {fbHandle && (
-                                <div
-                                  className={`truncate ${
-                                    p.facebookStatus === 'sent' ? 'text-emerald-700' : 'text-[#1877F2]'
-                                  }`}
-                                >
-                                  fb/{fbHandle}
+                                  yt:{ytHandle}
+                                  {p.youtubeStatus === 'commented' ? ' ✓' : ''}
                                 </div>
                               )}
                             </>
